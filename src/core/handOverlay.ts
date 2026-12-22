@@ -101,6 +101,10 @@ export function drawStageReticle(
   for (const hand of frame.hands) {
     const handKey = `${hand.handedness}-${hand.id}`;
     const uiSnap = gestureCtx.uiButtonSnaps?.get(handKey);
+    // Keep the cradling open palm visually clean in AR photo mode so user sees the ceramic resting naturally on their skin!
+    if (gestureCtx.stageMode === 'photo' && !uiSnap && !hand.isVirtual && hand.isOpenPalm) {
+      continue;
+    }
     const snap = uiSnap ? undefined : gestureCtx.handSnaps?.get(handKey);
     const isSnappedToClay = Boolean(snap?.snapped);
 
@@ -320,6 +324,9 @@ function formatHandStatePill(
   }
 
   if (ctx.stageMode === 'photo') {
+    if (!hand.isVirtual && hand.isOpenPalm) {
+      return '🖐 掌心已托住器花 · 可随时拍照留影';
+    }
     return '📸 调整姿态 · 捏合「确认留影」';
   }
 

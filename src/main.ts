@@ -50,6 +50,7 @@ class CraftGestureStudioApp {
   private btnInspectPhoto = document.getElementById('btn-inspect-photo')!;
 
   private arConfirmBar = document.getElementById('ar-confirm-bar')!;
+  private arConfirmTip = document.getElementById('ar-confirm-tip')!;
   private btnArSnap = document.getElementById('btn-ar-snap')!;
   private btnArCancel = document.getElementById('btn-ar-cancel')!;
 
@@ -351,7 +352,23 @@ class CraftGestureStudioApp {
     // Universal mid-air Magnetic Button Snap + Pinch-to-Select for ALL buttons
     const { sceneFrame, uiButtonSnaps } = this.processMidAirUiPinch(frame);
 
+    // Sync AR video native aspect ratio for pixel-accurate object-fit: cover palm snapping!
+    if (this.arVideo.videoWidth > 0 && this.arVideo.videoHeight > 0) {
+      this.activeScene?.setVideoAspectRatio(this.arVideo.videoWidth / this.arVideo.videoHeight);
+    } else {
+      this.activeScene?.setVideoAspectRatio(null);
+    }
+
     this.activeScene?.update(dt, sceneFrame, elapsed);
+
+    if (this.flowPhase === 'preview') {
+      const palmLocked = Boolean(this.activeScene?.isPhotoPalmLocked());
+      this.arConfirmTip.textContent = palmLocked
+        ? '🖐 器花已吸附托在掌心 · 另一只手或点击「确认留影」定格'
+        : this.tracker.isCameraActive()
+          ? '🖐 摊开手掌伸入镜头，器花会自动吸附托在掌心'
+          : '拖动画面可调整器花位置，满意后点击「确认留影」';
+    }
 
     const accent = this.getAccentColor();
     const potteryGlaze = this.activeScene ? this.activeScene.getActiveGlazeInfo() : null;

@@ -73,6 +73,7 @@ export class PotteryStudioScene implements InteractiveScene {
   private wheelBaseGroup!: THREE.Group;
   private contactOverlayGroup!: THREE.Group;
   private contactBeadMeshes: THREE.Mesh[] = [];
+  private palmShadowMesh!: THREE.Mesh;
   private vesselMesh!: THREE.Mesh;
   private vesselMat!: THREE.MeshPhysicalMaterial;
 
@@ -137,6 +138,10 @@ export class PotteryStudioScene implements InteractiveScene {
   private inspectDragHandKey: string | null = null;
 
   private palmAnchor: Vec2 | null = null;
+  private photoPalmLocked = false;
+  private photoLastPalmWorld: THREE.Vector3 | null = null;
+  private photoTargetScale = 0.78;
+  private videoAspectRatio: number | null = null;
   private currentGestureBadge = '🤏 捏合吸附瓶壁拉坯 · ☝️ 伸食指碰触陶身上釉';
   private flashText = '';
   private flashTimer = 0;
@@ -167,6 +172,14 @@ export class PotteryStudioScene implements InteractiveScene {
 
   public isActivelyDraggingFlower(): boolean {
     return this.heldSpeciesId !== null && this.heldInteractionMode === 'drag';
+  }
+
+  public isPhotoPalmLocked(): boolean {
+    return this.stageMode === 'photo' && this.photoPalmLocked;
+  }
+
+  public setVideoAspectRatio(aspect: number | null): void {
+    this.videoAspectRatio = aspect && aspect > 0.1 ? aspect : null;
   }
 
   public mount(container: HTMLElement): void {
@@ -307,6 +320,32 @@ export class PotteryStudioScene implements InteractiveScene {
     this.previewHostGroup = new THREE.Group();
     this.previewHostGroup.position.y = -VESSEL_HEIGHT * 0.5;
     this.wheelGroup.add(this.previewHostGroup);
+
+    // Soft grounded contact shadow disc right beneath ceramic foot when resting on user's palm in AR photo mode
+    const shadowCanvas = document.createElement('canvas');
+    shadowCanvas.width = 128;
+    shadowCanvas.height = 128;
+    const sctx = shadowCanvas.getContext('2d')!;
+    const sgrad = sctx.createRadialGradient(64, 64, 8, 64, 64, 60);
+    sgrad.addColorStop(0, 'rgba(12, 16, 14, 0.56)');
+    sgrad.addColorStop(0.55, 'rgba(12, 16, 14, 0.24)');
+    sgrad.addColorStop(1, 'rgba(12, 16, 14, 0)');
+    sctx.fillStyle = sgrad;
+    sctx.fillRect(0, 0, 128, 128);
+    const shadowTex = new THREE.CanvasTexture(shadowCanvas);
+    this.palmShadowMesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(1.75, 1.75),
+      new THREE.MeshBasicMaterial({
+        map: shadowTex,
+        transparent: true,
+        depthWrite: false,
+        opacity: 0.85,
+      }),
+    );
+    this.palmShadowMesh.rotation.x = -Math.PI / 2;
+    this.palmShadowMesh.position.y = -VESSEL_HEIGHT * 0.5 - 0.015;
+    this.palmShadowMesh.visible = false;
+    this.wheelGroup.add(this.palmShadowMesh);
 
     this.scene.add(this.wheelGroup);
 
@@ -817,6 +856,12 @@ export class PotteryStudioScene implements InteractiveScene {
     this.wheelBaseGroup.visible = mode === 'create';
     this.contactOverlayGroup.visible = mode === 'create';
     this.arrangementGroup.visible = mode !== 'create';
+    this.palmShadowMesh.visible = false;
+    this.photoPalmLocked = false;
+    if (mode !== 'photo') {
+      this.photoLastPalmWorld = null;
+      this.wheelGroup.rotation.z = 0;
+    }
 
     this.handGrabs.clear();
     this.handSnaps.clear();
@@ -1407,15 +1452,110 @@ export class PotteryStudioScene implements InteractiveScene {
     this.wheelGroup.rotation.x = this.inspectPitch;
   }
 
+  /** Maps MediaPipe normalized video coords into viewport coords matching object-fit: cover on #ar-video */
+  private mapVideoCoverToScreen(pt: Vec2): Vec2 {
+    if (!this.videoAspectRatio) return pt;
+    const va = this.videoAspectRatio;
+    const sa = Math.max(0.2, this.viewportAspect);
+    if (va > sa) {
+      const scale = sa / va;
+      return { x: (pt.x - 0.5) / scale + 0.5, y: pt.y };
+    }
+    const scale = va / sa;
+    return { x: pt.x, y: (pt.y - 0.5) / scale + 0.5 };
+  }
+
+  /**
+   * AR Photo Mode with real-time Palm Snapping:
+   * - Detects an open/cradling palm in camera mode (never jumps onto the other hand pinching a button!)
+   * - Unprojects the exact palm screen coordinate (object-fit: cover compensated) onto z=0
+   * - Seats the ceramic bottom foot directly ON TOP of the palm with a soft grounded contact shadow,
+   *   palm-distance adaptive scale, and gentle natural wrist-tilt following!
+   */
   private updatePhotoMode(dt: number, frame: HandFrame, elapsed: number): void {
-    const anchor = frame.palmAnchor ?? this.palmAnchor ?? { x: 0.5, y: 0.62 };
-    const targetX = (anchor.x - 0.5) * 2.2;
-    const targetY = VESSEL_CENTER_Y + (0.6 - anchor.y) * 1.4;
-    this.wheelGroup.scale.setScalar(0.92);
-    this.wheelGroup.position.x += (targetX - this.wheelGroup.position.x) * Math.min(1, dt * 8);
-    this.wheelGroup.position.y += (targetY - this.wheelGroup.position.y) * Math.min(1, dt * 8);
-    this.wheelGroup.position.z += (0 - this.wheelGroup.position.z) * Math.min(1, dt * 8);
-    this.wheelGroup.rotation.y = this.inspectYaw + elapsed * 0.35;
+    const k = Math.min(1, dt * 11);
+
+    // Pick the best cradling palm (prefer real open/non-pinching hand so the other hand can pinch 「确认留影」 freely!)
+    const realHands = !frame.isVirtualMode ? frame.hands : [];
+    const palmHand =
+      realHands.find((h) => h.isOpenPalm) ??
+      realHands.find((h) => !h.isPinching && h.landmarks.length >= 21) ??
+      (realHands.length === 1 && realHands[0].landmarks.length >= 21 ? realHands[0] : null);
+
+    if (palmHand && palmHand.landmarks.length >= 21) {
+      const lms = palmHand.landmarks;
+      // Cradle anchor right on top of the palm cup (slightly above palm center so vase foot rests ON skin)
+      const rawCup: Vec2 = {
+        x: lms[0].x * 0.22 + lms[5].x * 0.25 + lms[9].x * 0.30 + lms[17].x * 0.23,
+        y: lms[0].y * 0.20 + lms[5].y * 0.26 + lms[9].y * 0.32 + lms[17].y * 0.22 - 0.018,
+      };
+      const screenCup = this.mapVideoCoverToScreen(rawCup);
+      const hit = this.screenToVesselPlane(screenCup.x, screenCup.y);
+
+      if (hit) {
+        // Scale ceramic organically with palm apparent size in camera
+        const palmSpan = Math.hypot(lms[9].x - lms[0].x, lms[9].y - lms[0].y);
+        const desiredScale = Math.max(0.50, Math.min(0.95, palmSpan * 3.85));
+        this.photoTargetScale += (desiredScale - this.photoTargetScale) * Math.min(1, dt * 7);
+
+        // Seat exact bottom of ceramic foot (yLocal = 0) right onto palm world coordinate!
+        const footLift = VESSEL_HEIGHT * 0.5 * this.photoTargetScale;
+        const targetX = hit.wx;
+        const targetY = hit.wy + footLift;
+
+        if (!this.photoLastPalmWorld) {
+          this.photoLastPalmWorld = new THREE.Vector3(targetX, targetY, 0);
+        } else {
+          this.photoLastPalmWorld.set(targetX, targetY, 0);
+        }
+
+        this.wheelGroup.position.x += (targetX - this.wheelGroup.position.x) * k;
+        this.wheelGroup.position.y += (targetY - this.wheelGroup.position.y) * k;
+        this.wheelGroup.position.z += (0 - this.wheelGroup.position.z) * k;
+        this.wheelGroup.scale.setScalar(
+          this.wheelGroup.scale.x + (this.photoTargetScale - this.wheelGroup.scale.x) * k,
+        );
+
+        // Gentle wrist roll follow + subtle upright posture so vase feels truly cradled in hand
+        const wristRoll = Math.max(-0.22, Math.min(0.22, -palmHand.tiltAngle * 0.22));
+        this.wheelGroup.rotation.z += (wristRoll - this.wheelGroup.rotation.z) * Math.min(1, dt * 7);
+        this.wheelGroup.rotation.x += (0.14 - this.wheelGroup.rotation.x) * Math.min(1, dt * 6);
+        this.wheelGroup.rotation.y = this.inspectYaw + elapsed * 0.22;
+
+        // Scale & display subtle grounded palm contact shadow under ceramic base
+        const baseR = Math.max(0.45, this.radii[0]);
+        this.palmShadowMesh.visible = true;
+        this.palmShadowMesh.scale.setScalar(baseR * 1.45);
+        this.photoPalmLocked = true;
+        return;
+      }
+    }
+
+    // No palm currently visible -> hold last cradled position calmly (or center-stage in mouse mode; mouse drag repositions)
+    this.photoPalmLocked = false;
+    this.palmShadowMesh.visible = false;
+
+    const virtualHand = frame.isVirtualMode ? frame.hands[0] : null;
+    if (virtualHand && virtualHand.isPinching) {
+      const hit = this.screenToVesselPlane(virtualHand.pinchPoint.x, virtualHand.pinchPoint.y);
+      if (hit) {
+        const footLift = VESSEL_HEIGHT * 0.5 * 0.86;
+        this.photoLastPalmWorld = new THREE.Vector3(hit.wx, hit.wy + footLift, 0);
+      }
+    }
+
+    const fallbackX = this.photoLastPalmWorld?.x ?? 0;
+    const fallbackY = this.photoLastPalmWorld?.y ?? VESSEL_CENTER_Y;
+    const fallbackScale = this.photoLastPalmWorld ? this.photoTargetScale : 0.88;
+
+    this.wheelGroup.scale.setScalar(
+      this.wheelGroup.scale.x + (fallbackScale - this.wheelGroup.scale.x) * Math.min(1, dt * 6),
+    );
+    this.wheelGroup.position.x += (fallbackX - this.wheelGroup.position.x) * Math.min(1, dt * 6);
+    this.wheelGroup.position.y += (fallbackY - this.wheelGroup.position.y) * Math.min(1, dt * 6);
+    this.wheelGroup.position.z += (0 - this.wheelGroup.position.z) * Math.min(1, dt * 6);
+    this.wheelGroup.rotation.z += (0 - this.wheelGroup.rotation.z) * Math.min(1, dt * 6);
+    this.wheelGroup.rotation.y = this.inspectYaw + elapsed * 0.3;
     this.wheelGroup.rotation.x = Math.max(-0.32, Math.min(0.32, this.inspectPitch));
   }
 
