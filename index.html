@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <title>器叙 · 器花雅集</title>
+  </head>
+  <body data-scene="pottery" data-beauty="natural">
+    <div id="app" class="app-shell">
+      <!-- Song-Dynasty Antique Gallery Backdrop: deep pine-celadon, distant mountains, skylight rays, walnut desk & paper grain -->
+      <div class="scene-backdrop" aria-hidden="true">
+        <div class="backdrop-center-glow"></div>
+        <svg class="backdrop-mountains" viewBox="0 0 1440 420" preserveAspectRatio="none">
+          <path d="M0 245 Q210 158 430 212 T910 176 T1440 225" fill="none" stroke="#AAB59E" stroke-width="1.2" opacity="0.09" />
+          <path d="M0 292 Q310 214 610 258 T1140 220 T1440 264" fill="none" stroke="#AAB59E" stroke-width="1" opacity="0.065" />
+        </svg>
+        <div class="backdrop-light-ray"></div>
+        <div class="backdrop-desk-horizon"></div>
+        <div class="backdrop-grain"></div>
+      </div>
+
+      <!-- Fullscreen AR camera preview + beauty glow -->
+      <video id="ar-video" class="ar-video hidden" playsinline muted></video>
+      <div id="ar-beauty-glow" class="beauty-glow ar-beauty-glow hidden" aria-hidden="true"></div>
+
+      <!-- Main 3D Three.js stage -->
+      <div id="stage-container" class="stage-container"></div>
+
+      <!-- On-screen thumb+index pointer dot + floating gesture state pill -->
+      <canvas id="stage-overlay" class="stage-overlay"></canvas>
+
+      <!-- Top-Left Antique Brand Plaque: 器叙 / 器花雅集 / QI XU STUDIO -->
+      <header class="scene-header">
+        <div class="brand-title-row">
+          <h1 id="scene-title" class="scene-title">器叙</h1>
+          <span class="brand-seal" aria-hidden="true">器叙</span>
+        </div>
+        <p id="scene-subtitle" class="scene-subtitle">器花雅集</p>
+        <p class="scene-en">QI XU STUDIO</p>
+      </header>
+
+      <!-- Top-Center Museum Plaque 4-Step Bar: 01 制器 → 02 瓶花 → 03 赏器 → 04 留影 -->
+      <nav id="step-bar" class="step-bar" aria-label="创作工序">
+        <button class="step-pill active" data-step="create">
+          <span class="step-num">01</span><span class="step-label">制器</span>
+        </button>
+        <span class="step-sep" aria-hidden="true">·</span>
+        <button class="step-pill" data-step="arrange">
+          <span class="step-num">02</span><span class="step-label">瓶花</span>
+        </button>
+        <span class="step-sep" aria-hidden="true">·</span>
+        <button class="step-pill" data-step="inspect">
+          <span class="step-num">03</span><span class="step-label">赏器</span>
+        </button>
+        <span class="step-sep" aria-hidden="true">·</span>
+        <button class="step-pill" data-step="photo">
+          <span class="step-num">04</span><span class="step-label">留影</span>
+        </button>
+      </nav>
+
+      <!-- Right Exhibition Plaque Dock (Glaze / Flower Palette) -->
+      <aside id="action-dock" class="action-dock plaque-frame" aria-label="釉色与花材展签">
+        <span class="corner-tick tl" aria-hidden="true"></span>
+        <span class="corner-tick tr" aria-hidden="true"></span>
+        <span class="corner-tick bl" aria-hidden="true"></span>
+        <span class="corner-tick br" aria-hidden="true"></span>
+
+        <div class="dock-head">
+          <span id="dock-title" class="dock-title">釉色</span>
+          <div class="dock-head-actions">
+            <button id="btn-mute" class="icon-mini-btn" title="静音 / 开启音效" aria-label="切换音效">🔊</button>
+            <button id="btn-reset" class="icon-mini-btn" title="重放素坯" aria-label="重置">↺</button>
+          </div>
+        </div>
+
+        <div id="submode-bar" class="submode-bar"></div>
+        <div id="dock-grid" class="dock-grid"></div>
+        <div id="metrics-grid" class="metrics-grid"></div>
+
+        <!-- Stage 2 (Arrange) Undo & 2-step Clear Controls -->
+        <div id="arrange-tools-row" class="arrange-tools-row hidden">
+          <button id="btn-arrange-undo" class="arrange-sec-btn" title="撤回上一步">↶ 撤回</button>
+          <button id="btn-arrange-clear" class="arrange-sec-btn" title="清空全部花枝">清空花枝</button>
+        </div>
+
+        <!-- Primary stage advance CTA -->
+        <button id="btn-photo" class="photo-trigger-btn">
+          <span id="btn-photo-label">继续瓶花 →</span>
+        </button>
+      </aside>
+
+      <!-- Transient subtle toast (only shown briefly on action feedback, hidden when idle) -->
+      <div id="stage-toast" class="stage-toast hidden" role="status" aria-live="polite"></div>
+
+      <!-- Bottom-Center Gesture Shadow Window (手势影窗, right below the pottery!) -->
+      <section id="pip-card" class="pip-card plaque-frame" aria-label="手势影窗">
+        <span class="corner-tick tl" aria-hidden="true"></span>
+        <span class="corner-tick tr" aria-hidden="true"></span>
+        <span class="corner-tick bl" aria-hidden="true"></span>
+        <span class="corner-tick br" aria-hidden="true"></span>
+
+        <video id="pip-video" class="pip-video hidden" playsinline muted></video>
+        <div id="pip-beauty-glow" class="beauty-glow pip-beauty-glow hidden" aria-hidden="true"></div>
+        <canvas id="pip-skeleton" class="pip-skeleton"></canvas>
+
+        <div id="pip-fallback" class="pip-fallback">
+          <span class="pip-window-tag">手势影窗</span>
+          <button id="btn-camera-start" class="pip-cam-cta">开启摄像头</button>
+        </div>
+
+        <div class="pip-status-bar">
+          <span id="pip-status-dot" class="status-dot"></span>
+          <span id="pip-status-text" class="pip-status-text">鼠标体验</span>
+          <button id="btn-beauty" class="pip-mini-toggle beauty-pill" title="切换美颜预设">✨ 自然美颜</button>
+          <button id="btn-camera-toggle" class="pip-mini-toggle hidden" title="关闭摄像头">关</button>
+        </div>
+      </section>
+
+      <!-- Stage 3 Showcase Button (bottom-right only, per user instruction!) -->
+      <div id="inspect-bar" class="inspect-bar hidden">
+        <button id="btn-inspect-photo" class="polaroid-btn primary">📸 留影合影</button>
+      </div>
+
+      <!-- Manual AR Photo Preview Controls -->
+      <div id="ar-confirm-bar" class="ar-confirm-bar hidden">
+        <div class="ar-confirm-tip">调整好姿态与器花位置后，点击下方按钮定格留影笺</div>
+        <div class="ar-confirm-actions">
+          <button id="btn-ar-snap" class="polaroid-btn primary">📸 确认留影</button>
+          <button id="btn-ar-cancel" class="polaroid-btn">↩️ 返回赏器</button>
+        </div>
+      </div>
+
+      <!-- 雅集留影笺 Modal + Open-Source Star & Tip Support Card -->
+      <div id="polaroid-modal" class="polaroid-modal hidden" role="dialog" aria-modal="true" aria-label="器叙 · 雅集留影笺">
+        <div class="polaroid-stage-layout">
+          <div id="polaroid-card-wrap" class="polaroid-card-wrap">
+            <img id="polaroid-img" class="polaroid-img" alt="器叙雅集留影笺" />
+            <div class="polaroid-actions">
+              <button id="btn-polaroid-save" class="polaroid-btn primary">💾 保存留影笺</button>
+              <button id="btn-polaroid-close" class="polaroid-btn">↩️ 继续赏器</button>
+            </div>
+          </div>
+
+          <aside class="support-plaque plaque-frame" aria-label="开源支持与打赏">
+            <span class="corner-tick tl" aria-hidden="true"></span>
+            <span class="corner-tick tr" aria-hidden="true"></span>
+            <span class="corner-tick bl" aria-hidden="true"></span>
+            <span class="corner-tick br" aria-hidden="true"></span>
+
+            <div class="support-head">
+              <span class="support-title">开源雅集 · 感谢赏玩</span>
+              <span class="brand-seal" aria-hidden="true">开源</span>
+            </div>
+            <p class="support-desc">
+              本项目完全开源、纯本地离线手势识别。如果这份指尖制器与瓶花体验令你喜欢，欢迎点颗 Star 或请作者喝杯清茶。
+            </p>
+
+            <a
+              id="btn-github-star"
+              class="github-star-btn"
+              href="https://github.com/xpfyg/qixu-studio"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              <span>⭐</span>
+              <span>前往 GitHub 点个 Star</span>
+            </a>
+
+            <div class="support-qr-box">
+              <img id="reward-qr-img" class="support-qr-img" src="./reward-qr.jpg" alt="支付宝赞赏收款码" />
+              <span class="support-qr-caption">支付宝扫一扫 · 请作者喝杯茶</span>
+            </div>
+          </aside>
+        </div>
+      </div>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

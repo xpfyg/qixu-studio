@@ -1,0 +1,1523 @@
+import * as THREE from 'three';
+import type { ArrangeCursorVisual, HandSnapVisual } from '../core/handOverlay';
+import { soundEngine } from '../core/soundEngine';
+import {
+  buildFlowerStemGroup,
+  CATEGORY_LIMITS,
+  disposeGroupResources,
+  FLOWER_SPECIES,
+  getFlowerSpecies,
+  MAX_TOTAL_STEMS,
+  type FlowerCategory,
+  type PlacedStemData,
+  type StemConstraintConfig,
+} from './flowerLibrary';
+import type {
+  DishVerdict,
+  HandFrame,
+  InteractiveScene,
+  SceneHudState,
+  Vec2,
+} from '../types';
+
+type PotteryTool = 'sculpt' | 'glaze';
+export type PotteryStageMode = 'create' | 'arrange' | 'inspect' | 'photo';
+
+interface SculptGrabState {
+  side: -1 | 1;
+  radialOffset: number;
+  lastWorldR: number;
+}
+
+interface GlazeSpec {
+  id: string;
+  name: string;
+  hex: number;
+  css: string;
+}
+
+const GLAZES: GlazeSpec[] = [
+  { id: 'cobalt', name: '钴蓝', hex: 0x2c5ea8, css: '#2C5EA8' },
+  { id: 'celadon', name: '天青', hex: 0x76b8b0, css: '#76B8B0' },
+  { id: 'moonwhite', name: '月白', hex: 0xdce4e2, css: '#DCE4E2' },
+  { id: 'obsidian', name: '乌金', hex: 0x3b3538, css: '#3B3538' },
+  { id: 'cinnabar', name: '朱砂', hex: 0xc64a32, css: '#C64A32' },
+  { id: 'cream', name: '米黄', hex: 0xdeb98a, css: '#DEB98A' },
+  { id: 'peacock', name: '孔雀蓝', hex: 0x186c82, css: '#186C82' },
+  { id: 'rouge', name: '胭脂红', hex: 0xc4586a, css: '#C4586A' },
+];
+
+const RING_COUNT = 28;
+const VESSEL_HEIGHT = 2.55;
+const VESSEL_BASE_Y = -0.76;
+const VESSEL_CENTER_Y = VESSEL_BASE_Y + VESSEL_HEIGHT * 0.5;
+const WALL_THICK = 0.085;
+const RAW_CLAY_COLOR = new THREE.Color(0xede0cf);
+
+/** 8 staggered azimuth slots so up to 8 stems spread gracefully without clumping */
+const MOUTH_SLOT_AZIMUTHS = [0.22, -0.78, 1.15, -1.68, 2.18, -2.58, 0.68, -1.24];
+
+/**
+ * 器叙 · 器花雅集 — 隔空拉坯陶艺 × 东方瓶花 × 360° 赏器 × 雅集留影笺
+ */
+export class PotteryStudioScene implements InteractiveScene {
+  public readonly id = 'pottery' as const;
+
+  private container: HTMLElement | null = null;
+  private renderer!: THREE.WebGLRenderer;
+  private scene!: THREE.Scene;
+  private camera!: THREE.PerspectiveCamera;
+  private viewportAspect = 16 / 9;
+
+  private wheelGroup!: THREE.Group;
+  private wheelBaseGroup!: THREE.Group;
+  private contactOverlayGroup!: THREE.Group;
+  private contactBeadMeshes: THREE.Mesh[] = [];
+  private vesselMesh!: THREE.Mesh;
+  private vesselMat!: THREE.MeshPhysicalMaterial;
+
+  // Arrangement group mounted inside wheelGroup (rotates seamlessly with the vase in 360° inspect & photo!)
+  private arrangementGroup!: THREE.Group;
+  private previewHostGroup!: THREE.Group;
+  private previewStemMesh: THREE.Group | null = null;
+  private stemMeshes = new Map<number, THREE.Group>();
+
+  // Reusable math helpers
+  private readonly raycaster = new THREE.Raycaster();
+  private readonly centerPlane = new THREE.Plane(new THREE.Vector3(0, 0, 1), 0);
+  private readonly tmpNdc = new THREE.Vector2();
+  private readonly tmpWorld = new THREE.Vector3();
+  private readonly camTargetPos = new THREE.Vector3(0, 2.05, 6.2);
+  private readonly camTargetLook = new THREE.Vector3(0, 0.65, 0);
+  private readonly camCurrentLook = new THREE.Vector3(0, 0.65, 0);
+
+  // Dynamic vessel profile & glaze state
+  private radii: number[] = [];
+  private ringColors: THREE.Color[] = [];
+  private glazedRings: number[] = [];
+  private geometryDirty = true;
+
+  // Stage 1 (Sculpt & Glaze) state
+  private handGrabs = new Map<string, SculptGrabState>();
+  private handSnaps = new Map<string, HandSnapVisual>();
+  private activeTool: PotteryTool = 'sculpt';
+  private activeGlaze: GlazeSpec = GLAZES[4]; // 朱砂 default
+  private usedGlazes = new Set<string>();
+
+  // Stage 2 (Bottle Floral Arrangement) state
+  private activeFlowerCat: FlowerCategory = 'main';
+  private placedStems: PlacedStemData[] = [];
+  private undoStack: PlacedStemData[][] = [];
+  private nextStemUid = 1;
+  private heldSpeciesId: string | null = null;
+  /** 'drag' = user pinched/pressed card and is dragging to vase; 'carry' = quick-clicked card, click/pinch mouth to place */
+  private heldInteractionMode: 'drag' | 'carry' = 'drag';
+  private heldPinchWasReleased = false;
+  private heldArmTimer = 0;
+  private previewNeedsInitialPos = false;
+  private previewSnappedSlot: number | null = null;
+  private previewSnappedAzimuth = 0.22;
+
+  private hoveredStemUid: number | null = null;
+  private draggingStemUid: number | null = null;
+  private dragStartPos: Vec2 | null = null;
+  private dragInitialStem: PlacedStemData | null = null;
+  private dragPullingOut = false;
+  private arrangeCursorVisual: ArrangeCursorVisual | null = null;
+  private clearConfirmPending = false;
+  private clearConfirmTimer = 0;
+
+  // Stage 3 & 4 (360° Inspect & AR Photo) state
+  private stageMode: PotteryStageMode = 'create';
+  private inspectYaw = 0;
+  private inspectPitch = 0.12;
+  private inspectVelYaw = 0;
+  private inspectVelPitch = 0;
+  private inspectDragPos: Vec2 | null = null;
+  private inspectDragHandKey: string | null = null;
+
+  private palmAnchor: Vec2 | null = null;
+  private currentGestureBadge = '🤏 捏合吸附瓶壁拉坯 · ☝️ 伸食指碰触陶身上釉';
+  private flashText = '';
+  private flashTimer = 0;
+
+  public getActiveGlazeInfo(): { name: string; color: string } {
+    return { name: this.activeGlaze.name, color: this.activeGlaze.css };
+  }
+
+  public getHandSnaps(): Map<string, HandSnapVisual> {
+    return this.handSnaps;
+  }
+
+  public getArrangeCursorVisual(): ArrangeCursorVisual | null {
+    return this.arrangeCursorVisual;
+  }
+
+  public getStageMode(): PotteryStageMode {
+    return this.stageMode;
+  }
+
+  public getFlowerCount(): number {
+    return this.placedStems.length;
+  }
+
+  public isClearConfirmPending(): boolean {
+    return this.clearConfirmPending;
+  }
+
+  public isActivelyDraggingFlower(): boolean {
+    return this.heldSpeciesId !== null && this.heldInteractionMode === 'drag';
+  }
+
+  public mount(container: HTMLElement): void {
+    this.container = container;
+    const width = container.clientWidth || window.innerWidth;
+    const height = container.clientHeight || window.innerHeight;
+    this.viewportAspect = width / Math.max(1, height);
+
+    this.renderer = new THREE.WebGLRenderer({
+      antialias: true,
+      alpha: true,
+      preserveDrawingBuffer: true,
+    });
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    this.renderer.setSize(width, height);
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.12;
+    container.appendChild(this.renderer.domElement);
+
+    this.scene = new THREE.Scene();
+    this.camera = new THREE.PerspectiveCamera(38, this.viewportAspect, 0.1, 60);
+    this.syncCameraTargets(true);
+
+    this.setupLights();
+    this.buildWheelAndVessel();
+    this.applyRawClayBlank();
+  }
+
+  public unmount(): void {
+    soundEngine.silenceLoops();
+    this.clearPreviewStem();
+    if (this.scene) {
+      disposeGroupResources(this.scene);
+    }
+    if (this.renderer && this.renderer.domElement.parentNode) {
+      this.renderer.domElement.parentNode.removeChild(this.renderer.domElement);
+    }
+    this.renderer?.dispose();
+    this.container = null;
+  }
+
+  public resize(width: number, height: number): void {
+    if (!this.renderer || !this.camera || width <= 0 || height <= 0) return;
+    this.viewportAspect = width / height;
+    this.camera.aspect = this.viewportAspect;
+    this.camera.updateProjectionMatrix();
+    this.syncCameraTargets(true);
+    this.renderer.setSize(width, height);
+  }
+
+  public getRenderCanvas(): HTMLCanvasElement {
+    return this.renderer.domElement;
+  }
+
+  public renderNow(): void {
+    if (this.renderer && this.scene && this.camera) {
+      this.renderer.render(this.scene, this.camera);
+    }
+  }
+
+  private setupLights(): void {
+    const ambient = new THREE.AmbientLight(0xf4eee3, 0.62);
+    this.scene.add(ambient);
+
+    // Main warm skylight window light (#F4E5C9, 1.15, upper-left front ~35°)
+    const key = new THREE.DirectionalLight(0xf4e5c9, 1.18);
+    key.position.set(-3.6, 5.8, 5.2);
+    this.scene.add(key);
+
+    // Cool celadon-grey fill (#C4D5C9, 0.50) illuminates obsidian dark sides without washing out cinnabar
+    const fill = new THREE.DirectionalLight(0xc4d5c9, 0.52);
+    fill.position.set(4.4, 3.0, 2.8);
+    this.scene.add(fill);
+
+    // Warm gold rim light (#DEB98A, 0.55) carves 1 soft glaze highlight from rear-right
+    const rim = new THREE.DirectionalLight(0xdeb98a, 0.56);
+    rim.position.set(3.2, 4.2, -4.6);
+    this.scene.add(rim);
+  }
+
+  private buildWheelAndVessel(): void {
+    this.wheelBaseGroup = new THREE.Group();
+    this.wheelBaseGroup.position.set(0, -0.78, 0);
+
+    // Calm dark walnut pottery wheel (#4A3325, roughness 0.58, metalness 0)
+    const wheelHead = new THREE.Mesh(
+      new THREE.CylinderGeometry(1.75, 1.82, 0.24, 48),
+      new THREE.MeshStandardMaterial({ color: 0x4a3325, roughness: 0.58, metalness: 0 }),
+    );
+    wheelHead.position.y = -0.12;
+    this.wheelBaseGroup.add(wheelHead);
+
+    // Muted antique warm-gold rim ring around wheel edge (#A88956, roughness 0.45)
+    const rimRing = new THREE.Mesh(
+      new THREE.TorusGeometry(1.76, 0.022, 12, 64),
+      new THREE.MeshStandardMaterial({ color: 0xa88956, roughness: 0.45, metalness: 0.25 }),
+    );
+    rimRing.rotation.x = Math.PI / 2;
+    rimRing.position.y = -0.01;
+    this.wheelBaseGroup.add(rimRing);
+
+    const pinMat = new THREE.MeshStandardMaterial({ color: 0xa88956, roughness: 0.45, metalness: 0.28 });
+    for (let i = 0; i < 4; i++) {
+      const a = (i / 4) * Math.PI * 2 + 0.5;
+      const pin = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.036, 0.045, 12), pinMat);
+      pin.position.set(Math.cos(a) * 1.42, 0.01, Math.sin(a) * 1.42);
+      this.wheelBaseGroup.add(pin);
+    }
+
+    const shaft = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.62, 0.70, 0.72, 32),
+      new THREE.MeshStandardMaterial({ color: 0x38251a, roughness: 0.65, metalness: 0 }),
+    );
+    shaft.position.y = -0.58;
+    this.wheelBaseGroup.add(shaft);
+    this.scene.add(this.wheelBaseGroup);
+
+    // Unified sculpture group (vase + inserted flowers move and rotate as ONE!)
+    this.wheelGroup = new THREE.Group();
+    this.wheelGroup.position.set(0, VESSEL_CENTER_Y, 0);
+
+    this.vesselMat = new THREE.MeshPhysicalMaterial({
+      vertexColors: true,
+      roughness: 0.42,
+      metalness: 0.04,
+      clearcoat: 0.35,
+      clearcoatRoughness: 0.22,
+      side: THREE.DoubleSide,
+    });
+    this.vesselMesh = new THREE.Mesh(new THREE.BufferGeometry(), this.vesselMat);
+    this.vesselMesh.position.y = -VESSEL_HEIGHT * 0.5;
+    this.wheelGroup.add(this.vesselMesh);
+
+    this.arrangementGroup = new THREE.Group();
+    this.arrangementGroup.position.y = -VESSEL_HEIGHT * 0.5;
+    this.wheelGroup.add(this.arrangementGroup);
+
+    this.previewHostGroup = new THREE.Group();
+    this.previewHostGroup.position.y = -VESSEL_HEIGHT * 0.5;
+    this.wheelGroup.add(this.previewHostGroup);
+
+    this.scene.add(this.wheelGroup);
+
+    // Non-rotating 3D tactile contact beads ONLY (no ring!)
+    this.contactOverlayGroup = new THREE.Group();
+    this.contactOverlayGroup.position.set(0, VESSEL_BASE_Y, 0);
+    this.contactBeadMeshes = [];
+    for (let i = 0; i < 2; i++) {
+      const bead = new THREE.Mesh(
+        new THREE.SphereGeometry(0.052, 18, 18),
+        new THREE.MeshBasicMaterial({
+          color: 0xffe08a,
+          transparent: true,
+          opacity: 0.92,
+          depthWrite: false,
+        }),
+      );
+      bead.visible = false;
+      this.contactOverlayGroup.add(bead);
+      this.contactBeadMeshes.push(bead);
+    }
+    this.scene.add(this.contactOverlayGroup);
+  }
+
+  private applyRawClayBlank(): void {
+    this.radii = [];
+    this.ringColors = [];
+    this.glazedRings = [];
+    this.usedGlazes.clear();
+
+    for (let i = 0; i < RING_COUNT; i++) {
+      const t = i / (RING_COUNT - 1);
+      const r = 0.68 + Math.sin(t * Math.PI) * 0.24 - Math.pow(t, 2.2) * 0.08;
+      this.radii.push(Math.max(0.32, Math.min(1.42, r)));
+      this.ringColors.push(RAW_CLAY_COLOR.clone());
+      this.glazedRings.push(0);
+    }
+    this.geometryDirty = true;
+    this.rebuildVesselGeometry();
+    this.rebuildAllFlowerMeshes();
+  }
+
+  private rebuildVesselGeometry(): void {
+    if (!this.geometryDirty) return;
+    this.geometryDirty = false;
+
+    const profile: { r: number; y: number; color: THREE.Color }[] = [];
+    profile.push({ r: 0.001, y: 0, color: this.ringColors[0] });
+    for (let i = 0; i < RING_COUNT; i++) {
+      const t = i / (RING_COUNT - 1);
+      profile.push({ r: this.radii[i], y: t * VESSEL_HEIGHT, color: this.ringColors[i] });
+    }
+    const topR = this.radii[RING_COUNT - 1];
+    profile.push({ r: Math.max(0.18, topR - WALL_THICK * 0.5), y: VESSEL_HEIGHT + 0.03, color: RAW_CLAY_COLOR });
+    for (let i = RING_COUNT - 1; i >= 2; i -= 2) {
+      const t = i / (RING_COUNT - 1);
+      profile.push({
+        r: Math.max(0.14, this.radii[i] - WALL_THICK),
+        y: t * VESSEL_HEIGHT,
+        color: new THREE.Color(0xcab9a4),
+      });
+    }
+    profile.push({ r: 0.001, y: 0.14, color: new THREE.Color(0x9a8976) });
+
+    const pts = profile.map((p) => new THREE.Vector2(p.r, p.y));
+    const geo = new THREE.LatheGeometry(pts, 56);
+
+    const posAttr = geo.attributes.position;
+    const colors = new Float32Array(posAttr.count * 3);
+    const ringCountTotal = profile.length;
+    for (let v = 0; v < posAttr.count; v++) {
+      const c = profile[v % ringCountTotal].color;
+      colors[v * 3] = c.r;
+      colors[v * 3 + 1] = c.g;
+      colors[v * 3 + 2] = c.b;
+    }
+    geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    geo.computeVertexNormals();
+
+    this.vesselMesh.geometry.dispose();
+    this.vesselMesh.geometry = geo;
+
+    const glazedRatio = this.glazedRings.reduce((a, b) => a + b, 0) / RING_COUNT;
+    // Matte raw clay (0.52) transitions to restrained Song-dynasty satin porcelain glaze (0.28, clearcoat 0.14..0.22)
+    this.vesselMat.roughness = 0.52 - glazedRatio * 0.24;
+    this.vesselMat.metalness = 0;
+    this.vesselMat.clearcoat = 0.06 + glazedRatio * 0.16;
+  }
+
+  private getConstraintConfig(): StemConstraintConfig {
+    const topR = Math.max(0.24, this.radii[RING_COUNT - 1] - WALL_THICK);
+    return {
+      vesselHeight: VESSEL_HEIGHT,
+      mouthY: VESSEL_HEIGHT,
+      topR,
+      innerRadiusAtY: (yLocal: number) => Math.max(0.14, this.sampleRadiusAtLocalY(yLocal) - WALL_THICK),
+    };
+  }
+
+  /**
+   * Computes rotation-invariant vertical bounds & radius of vase + all flowers
+   * so camera framing stays rock-solid during 360° rotation with zero focal jumping!
+   */
+  private computeCompositeMetrics(): { minY: number; maxY: number; maxR: number } {
+    const minY = 0;
+    let maxY = VESSEL_HEIGHT + 0.06;
+    let maxR = Math.max(...this.radii, 0.9);
+
+    if (this.stageMode === 'arrange') {
+      // Reserve vertical headroom for tall stems (~0.95H) even before the first tall stem is placed
+      maxY = Math.max(maxY, VESSEL_HEIGHT * 1.98);
+      maxR = Math.max(maxR, 1.55);
+    }
+
+    for (const s of this.placedStems) {
+      const sp = getFlowerSpecies(s.speciesId);
+      const stemTop = VESSEL_HEIGHT + sp.outHeightRatio * VESSEL_HEIGHT + s.heightOffset + 0.22 * VESSEL_HEIGHT;
+      if (stemTop > maxY) maxY = stemTop;
+      const reach = 0.58 * this.radii[RING_COUNT - 1] + sp.outHeightRatio * VESSEL_HEIGHT * 0.52 + sp.archRatio * VESSEL_HEIGHT;
+      if (reach > maxR) maxR = reach;
+    }
+
+    return { minY, maxY, maxR };
+  }
+
+  public getActiveFlashToast(): string | null {
+    return this.flashTimer > 0 ? this.flashText : null;
+  }
+
+  /** Computes ideal camera distance & lookAt so pottery sits slightly smaller & higher above bottom-center PiP */
+  private syncCameraTargets(immediate = false): void {
+    const aspect = Math.max(0.45, this.viewportAspect);
+    const portraitBoost = aspect < 0.85 ? (0.85 - aspect) * 5.2 : 0;
+
+    if (this.stageMode === 'create') {
+      // Scale wheel+clay to ~86% & lift cleanly upward so >=36px breathing room sits above the 190px bottom PiP!
+      this.camTargetPos.set(0, 1.56 + portraitBoost * 0.35, 9.05 + portraitBoost);
+      this.camTargetLook.set(0, -0.52, 0);
+    } else if (this.stageMode === 'photo') {
+      // Polaroid / 留影笺 photo mode: no bottom PiP -> center & fill frame cleanly!
+      const { minY, maxY, maxR } = this.computeCompositeMetrics();
+      const totalH = maxY - minY;
+      const centerWorldY = VESSEL_BASE_Y + (minY + maxY) * 0.5;
+      const vFovRad = (this.camera.fov * Math.PI) / 180;
+      const hFovRad = 2 * Math.atan(Math.tan(vFovRad * 0.5) * aspect);
+      const distV = (totalH * 0.5) / Math.tan(vFovRad * 0.5) / 0.66;
+      const distH = maxR / Math.tan(hFovRad * 0.5) / 0.72;
+      const dist = Math.max(6.8, Math.min(13.8, Math.max(distV, distH) + 0.7 + portraitBoost * 0.7));
+      this.camTargetLook.set(0, centerWorldY - totalH * 0.04, 0);
+      this.camTargetPos.set(0, centerWorldY + 0.45, dist);
+    } else {
+      // Stage 2 (瓶花) & Stage 3 (赏器): center sculpture at y≈41-43% with generous clearance from step bar & bottom PiP!
+      const { minY, maxY, maxR } = this.computeCompositeMetrics();
+      const totalH = maxY - minY;
+      const centerLocalY = (minY + maxY) * 0.5;
+      const centerWorldY = VESSEL_BASE_Y + centerLocalY;
+
+      const vFovRad = (this.camera.fov * Math.PI) / 180;
+      const hFovRad = 2 * Math.atan(Math.tan(vFovRad * 0.5) * aspect);
+
+      const verticalFill = this.stageMode === 'arrange' ? 0.53 : 0.55;
+      const horizFill = this.stageMode === 'arrange' ? 0.56 : 0.64;
+      const distV = (totalH * 0.5) / Math.tan(vFovRad * 0.5) / verticalFill;
+      const distH = maxR / Math.tan(hFovRad * 0.5) / horizFill;
+      const dist = Math.max(8.2, Math.min(15.6, Math.max(distV, distH) + 0.95 + portraitBoost * 0.75));
+
+      const upwardVisualLift = totalH * 0.24;
+      const desktopRightDockOffset = this.stageMode === 'arrange' && aspect > 1.1 ? 0.34 : 0;
+
+      this.camTargetLook.set(desktopRightDockOffset, centerWorldY - upwardVisualLift, 0);
+      this.camTargetPos.set(
+        desktopRightDockOffset,
+        centerWorldY + (this.stageMode === 'arrange' ? 0.42 : 0.32),
+        dist,
+      );
+    }
+
+    if (immediate && this.camera) {
+      this.camera.position.copy(this.camTargetPos);
+      this.camCurrentLook.copy(this.camTargetLook);
+      this.camera.lookAt(this.camCurrentLook);
+    }
+  }
+
+  private screenToVesselPlane(nx: number, ny: number): { wx: number; wy: number; yLocal: number } | null {
+    this.tmpNdc.set(nx * 2 - 1, 1 - ny * 2);
+    this.raycaster.setFromCamera(this.tmpNdc, this.camera);
+    const hit = this.raycaster.ray.intersectPlane(this.centerPlane, this.tmpWorld);
+    if (!hit) return null;
+    const yLocal = hit.y - VESSEL_BASE_Y;
+    return { wx: hit.x, wy: hit.y, yLocal };
+  }
+
+  private sampleRadiusAtLocalY(yLocal: number): number {
+    const clampedY = Math.max(0.08, Math.min(VESSEL_HEIGHT - 0.04, yLocal));
+    const idxF = (clampedY / VESSEL_HEIGHT) * (RING_COUNT - 1);
+    const i0 = Math.max(0, Math.min(RING_COUNT - 1, Math.floor(idxF)));
+    const i1 = Math.max(0, Math.min(RING_COUNT - 1, Math.ceil(idxF)));
+    const frac = idxF - i0;
+    return this.radii[i0] * (1 - frac) + this.radii[i1] * frac;
+  }
+
+  private computeClayEdgePoint(
+    yLocal: number,
+    side: -1 | 1,
+  ): { edgePos: Vec2; worldX: number; worldZ: number; yClamped: number; r: number } {
+    const yClamped = Math.max(0.12, Math.min(VESSEL_HEIGHT - 0.06, yLocal));
+    const r = this.sampleRadiusAtLocalY(yClamped);
+    const camDist = Math.max(2.5, this.camera.position.z);
+    const ratio = Math.min(0.95, r / camDist);
+    const worldX = side * r * Math.sqrt(Math.max(0.04, 1 - ratio * ratio));
+    const worldZ = r * ratio;
+
+    this.tmpWorld.set(worldX, VESSEL_BASE_Y + yClamped, worldZ);
+    this.tmpWorld.project(this.camera);
+    return {
+      edgePos: { x: (this.tmpWorld.x + 1) * 0.5, y: (1 - this.tmpWorld.y) * 0.5 },
+      worldX,
+      worldZ,
+      yClamped,
+      r,
+    };
+  }
+
+  private getMouthScreenPos(): Vec2 {
+    this.tmpWorld.set(0, VESSEL_BASE_Y + VESSEL_HEIGHT, 0);
+    this.tmpWorld.project(this.camera);
+    return {
+      x: (this.tmpWorld.x + 1) * 0.5,
+      y: (1 - this.tmpWorld.y) * 0.5,
+    };
+  }
+
+  private sculptAtWorld(yLocal: number, targetR: number, dt: number): -1 | 0 | 1 {
+    const clampedY = Math.max(0.12, Math.min(VESSEL_HEIGHT - 0.05, yLocal));
+    const centerIdx = Math.max(1, Math.min(RING_COUNT - 1, Math.round((clampedY / VESSEL_HEIGHT) * (RING_COUNT - 1))));
+    const clampedTargetR = Math.max(0.3, Math.min(1.42, targetR));
+    const diffAtCenter = clampedTargetR - this.radii[centerIdx];
+
+    const brushHalf = 4.6;
+    const maxStepPerSec = 0.34;
+    const maxDelta = maxStepPerSec * dt;
+    const pullRate = Math.min(0.22, dt * 1.45);
+
+    for (let i = 1; i < RING_COUNT; i++) {
+      const d = Math.abs(i - centerIdx);
+      if (d <= brushHalf) {
+        const w = Math.cos((d / brushHalf) * (Math.PI * 0.5));
+        const falloff = w * w;
+        const desiredDelta = (clampedTargetR - this.radii[i]) * falloff * pullRate;
+        const clampedDelta = Math.max(-maxDelta * falloff, Math.min(maxDelta * falloff, desiredDelta));
+        this.radii[i] = Math.max(0.3, Math.min(1.42, this.radii[i] + clampedDelta));
+      }
+    }
+
+    for (let i = 1; i < RING_COUNT - 1; i++) {
+      this.radii[i] = this.radii[i] * 0.96 + (this.radii[i - 1] + this.radii[i + 1]) * 0.02;
+    }
+
+    this.geometryDirty = true;
+    if (diffAtCenter > 0.045) return 1;
+    if (diffAtCenter < -0.045) return -1;
+    return 0;
+  }
+
+  private applyGlazeAtWorldY(yLocal: number, dt: number): void {
+    const clampedY = Math.max(0.06, Math.min(VESSEL_HEIGHT - 0.04, yLocal));
+    const centerIdx = Math.max(0, Math.min(RING_COUNT - 1, Math.round((clampedY / VESSEL_HEIGHT) * (RING_COUNT - 1))));
+    const glazeColor = new THREE.Color(this.activeGlaze.hex);
+
+    // Slow, tactile layered ceramic glazing (~4x gentler so user can paint soft kiln gradients!)
+    const brushHalf = 3.6;
+    const rate = Math.min(0.06, dt * 0.42);
+    for (let i = 0; i < RING_COUNT; i++) {
+      const d = Math.abs(i - centerIdx);
+      if (d <= brushHalf) {
+        const w = Math.cos((d / brushHalf) * (Math.PI * 0.5));
+        const blend = w * w * rate;
+        this.ringColors[i].lerp(glazeColor, blend);
+        this.glazedRings[i] = Math.min(1, this.glazedRings[i] + blend * 1.15);
+      }
+    }
+
+    this.usedGlazes.add(this.activeGlaze.name);
+    this.geometryDirty = true;
+  }
+
+  // =========================================================================
+  // Stage 2: Floral Arrangement Mechanics
+  // =========================================================================
+
+  private pushUndoSnapshot(): void {
+    this.undoStack.push(this.placedStems.map((s) => ({ ...s, settleTime: 0.65 })));
+    if (this.undoStack.length > 25) this.undoStack.shift();
+  }
+
+  private rebuildAllFlowerMeshes(): void {
+    for (const grp of this.stemMeshes.values()) {
+      this.arrangementGroup.remove(grp);
+      disposeGroupResources(grp);
+    }
+    this.stemMeshes.clear();
+
+    const cfg = this.getConstraintConfig();
+    for (const stem of this.placedStems) {
+      const grp = buildFlowerStemGroup(stem, cfg, 1);
+      this.arrangementGroup.add(grp);
+      this.stemMeshes.set(stem.uid, grp);
+    }
+    this.syncCameraTargets(false);
+  }
+
+  private rebuildSingleFlowerMesh(stem: PlacedStemData): void {
+    const prev = this.stemMeshes.get(stem.uid);
+    if (prev) {
+      this.arrangementGroup.remove(prev);
+      disposeGroupResources(prev);
+    }
+    const grp = buildFlowerStemGroup(stem, this.getConstraintConfig(), 1);
+    this.arrangementGroup.add(grp);
+    this.stemMeshes.set(stem.uid, grp);
+  }
+
+  private clearPreviewStem(): void {
+    if (this.previewStemMesh) {
+      this.previewHostGroup.remove(this.previewStemMesh);
+      disposeGroupResources(this.previewStemMesh);
+      this.previewStemMesh = null;
+    }
+  }
+
+  public cancelHeldFlower(): void {
+    this.heldSpeciesId = null;
+    this.previewSnappedSlot = null;
+    this.clearPreviewStem();
+  }
+
+  private getCategoryCount(cat: FlowerCategory): number {
+    return this.placedStems.filter((s) => getFlowerSpecies(s.speciesId).category === cat).length;
+  }
+
+  private hasSpeciesPlaced(speciesId: string): boolean {
+    return this.placedStems.some((s) => s.speciesId === speciesId);
+  }
+
+  private canAddSpecies(speciesId: string): { ok: boolean; reason?: string } {
+    if (this.placedStems.length >= MAX_TOTAL_STEMS) {
+      return { ok: false, reason: `已达 ${MAX_TOTAL_STEMS} 枝上限，留白更雅致～` };
+    }
+    if (this.hasSpeciesPlaced(speciesId)) {
+      return { ok: false, reason: `「${getFlowerSpecies(speciesId).name}」已插满 (1/1)` };
+    }
+    const sp = getFlowerSpecies(speciesId);
+    if (this.getCategoryCount(sp.category) >= CATEGORY_LIMITS[sp.category]) {
+      return { ok: false, reason: `${sp.categoryLabel}最多插 ${CATEGORY_LIMITS[sp.category]} 枝` };
+    }
+    return { ok: true };
+  }
+
+  private pickNearestOpenSlot(hintWx: number): { slotIndex: number; azimuth: number } | null {
+    const usedSlots = new Set(this.placedStems.map((s) => s.slotIndex));
+    const openSlots: number[] = [];
+    for (let i = 0; i < MOUTH_SLOT_AZIMUTHS.length; i++) {
+      if (!usedSlots.has(i)) openSlots.push(i);
+    }
+    if (openSlots.length === 0) return null;
+
+    // Prefer left or right side matching where user brings the flower!
+    let bestSlot = openSlots[0];
+    let bestScore = Infinity;
+    for (const idx of openSlots) {
+      const az = MOUTH_SLOT_AZIMUTHS[idx];
+      const slotX = Math.cos(az);
+      const targetSide = Math.max(-1, Math.min(1, hintWx * 1.1));
+      const score = Math.abs(slotX - targetSide);
+      if (score < bestScore) {
+        bestScore = score;
+        bestSlot = idx;
+      }
+    }
+    return { slotIndex: bestSlot, azimuth: MOUTH_SLOT_AZIMUTHS[bestSlot] };
+  }
+
+  public startFlowerDrag(speciesId: string, viaDrag = true): void {
+    const check = this.canAddSpecies(speciesId);
+    if (!check.ok) {
+      this.flash(check.reason ?? '已达花材上限');
+      return;
+    }
+
+    this.clearConfirmPending = false;
+    this.heldSpeciesId = speciesId;
+    this.heldInteractionMode = viaDrag ? 'drag' : 'carry';
+    this.heldPinchWasReleased = !viaDrag;
+    this.heldArmTimer = viaDrag ? 0.06 : 0.18;
+    this.previewNeedsInitialPos = true;
+    const defaultSlot = this.pickNearestOpenSlot(0.5);
+    this.previewSnappedSlot = null;
+    this.rebuildPreviewStem(speciesId, defaultSlot?.slotIndex ?? 0, defaultSlot?.azimuth ?? MOUTH_SLOT_AZIMUTHS[0]);
+    soundEngine.playDrip();
+    this.flash(`🌿 捏住「${getFlowerSpecies(speciesId).name}」拖入瓶口松手即可插花`);
+  }
+
+  private rebuildPreviewStem(speciesId: string, slotIndex: number, azimuth: number): void {
+    this.clearPreviewStem();
+    const dummy: PlacedStemData = {
+      uid: -1,
+      speciesId,
+      slotIndex,
+      azimuth,
+      heightOffset: 0,
+      tiltOffset: 0,
+      twistAngle: slotIndex * 0.85,
+      settleTime: 0.65,
+    };
+    this.previewStemMesh = buildFlowerStemGroup(dummy, this.getConstraintConfig(), 0.55);
+    this.previewHostGroup.add(this.previewStemMesh);
+  }
+
+  private commitHeldFlower(slotIndex: number, azimuth: number): void {
+    if (!this.heldSpeciesId) return;
+    const sp = getFlowerSpecies(this.heldSpeciesId);
+    this.pushUndoSnapshot();
+
+    // Capture current free-drag preview position so the flower smoothly glides/snaps into the mouth on release!
+    const releaseOffset = this.previewStemMesh
+      ? {
+          x: this.previewStemMesh.position.x,
+          y: this.previewStemMesh.position.y,
+          z: this.previewStemMesh.position.z,
+        }
+      : { x: 0, y: 0.25, z: 0.15 };
+
+    const newStem: PlacedStemData = {
+      uid: this.nextStemUid++,
+      speciesId: this.heldSpeciesId,
+      slotIndex,
+      azimuth,
+      heightOffset: 0,
+      tiltOffset: 0,
+      twistAngle: slotIndex * 0.85 + 0.3,
+      settleTime: 0,
+      dropOffset: releaseOffset,
+      dropElapsed: 0,
+    };
+    this.placedStems.push(newStem);
+    this.heldSpeciesId = null;
+    this.clearPreviewStem();
+    this.rebuildSingleFlowerMesh(newStem);
+    // Start mesh at the exact release position for silky snap-in glide!
+    const grp = this.stemMeshes.get(newStem.uid);
+    if (grp) {
+      grp.position.set(releaseOffset.x, releaseOffset.y, releaseOffset.z);
+    }
+    this.syncCameraTargets(false);
+    soundEngine.playSuccessChime();
+    this.flash(`✨ 已插入「${sp.name}」· 捏住枝干可微调方向与高低`);
+  }
+
+  public undoArrangement(): void {
+    this.cancelHeldFlower();
+    this.clearConfirmPending = false;
+    const prev = this.undoStack.pop();
+    if (!prev) {
+      this.flash('暂无可撤回的插花操作');
+      return;
+    }
+    this.placedStems = prev;
+    this.rebuildAllFlowerMeshes();
+    soundEngine.playDrip();
+    this.flash('↶ 已撤回上一步花枝操作');
+  }
+
+  public requestClearFlowers(): void {
+    this.cancelHeldFlower();
+    if (this.placedStems.length === 0) {
+      this.flash('瓶中暂无花枝');
+      return;
+    }
+    if (!this.clearConfirmPending) {
+      this.clearConfirmPending = true;
+      this.clearConfirmTimer = 4.0;
+      this.flash('⚠️ 再次点击「确认清空」将清空全部花枝');
+      return;
+    }
+    this.pushUndoSnapshot();
+    this.placedStems = [];
+    this.clearConfirmPending = false;
+    this.rebuildAllFlowerMeshes();
+    soundEngine.playDrip();
+    this.flash('已清空全部花枝，可点击撤回恢复');
+  }
+
+  // =========================================================================
+  // Stage Transitions & Public Controls
+  // =========================================================================
+
+  private flash(text: string): void {
+    this.flashText = text;
+    this.flashTimer = 2.0;
+  }
+
+  public setStageMode(mode: PotteryStageMode, palmAnchor?: Vec2 | null): void {
+    const prevMode = this.stageMode;
+    this.stageMode = mode;
+    this.palmAnchor = palmAnchor ?? null;
+
+    this.wheelBaseGroup.visible = mode === 'create';
+    this.contactOverlayGroup.visible = mode === 'create';
+    this.arrangementGroup.visible = mode !== 'create';
+
+    this.handGrabs.clear();
+    this.handSnaps.clear();
+    this.cancelHeldFlower();
+    this.draggingStemUid = null;
+    this.hoveredStemUid = null;
+    this.arrangeCursorVisual = null;
+    this.clearConfirmPending = false;
+    this.inspectDragPos = null;
+    this.inspectDragHandKey = null;
+
+    if (mode === 'create') {
+      this.wheelGroup.position.set(0, VESSEL_CENTER_Y, 0);
+      this.wheelGroup.rotation.set(0, this.wheelGroup.rotation.y, 0);
+      this.wheelGroup.scale.setScalar(1);
+    } else if (mode === 'arrange') {
+      // Re-fit existing stems to the latest sculpted rim & inner wall profile!
+      this.rebuildAllFlowerMeshes();
+      this.wheelGroup.position.set(0, VESSEL_CENTER_Y, 0);
+      this.wheelGroup.rotation.set(0, 0, 0);
+      this.wheelGroup.scale.setScalar(1);
+      if (prevMode === 'create') {
+        soundEngine.playSuccessChime();
+        this.flash('🌿 陶器烧成入瓶！选右侧花材移至瓶口即可插花');
+      }
+    } else if (mode === 'inspect') {
+      this.rebuildAllFlowerMeshes();
+      this.inspectYaw = prevMode === 'photo' ? this.inspectYaw : 0;
+      this.inspectPitch = 0.1;
+      this.inspectVelYaw = 0;
+      this.inspectVelPitch = 0;
+      if (prevMode !== 'photo') soundEngine.playSuccessChime();
+    }
+
+    this.syncCameraTargets(false);
+  }
+
+  public resetInspectRotation(): void {
+    this.inspectYaw = 0;
+    this.inspectPitch = 0.1;
+    this.inspectVelYaw = 0;
+    this.inspectVelPitch = 0;
+  }
+
+  public setPhotoMode(active: boolean, palmAnchor?: Vec2 | null): void {
+    this.setStageMode(active ? 'photo' : 'create', palmAnchor);
+  }
+
+  public reset(): void {
+    this.setStageMode('create');
+    this.placedStems = [];
+    this.undoStack = [];
+    this.applyRawClayBlank();
+    this.flash('已重放一团新素坯！捏合贴壁拉坯，伸食指触碰陶身上釉～');
+  }
+
+  public handleSubMode(id: string): void {
+    if (this.stageMode === 'arrange') {
+      if (id === 'main' || id === 'branch' || id === 'leaf') {
+        this.activeFlowerCat = id;
+      }
+      return;
+    }
+    if (id === 'sculpt' || id === 'glaze') {
+      this.activeTool = id;
+      this.flash(id === 'sculpt' ? '🤏 拉坯模式：捏合自动吸附瓶壁推拉塑形' : `☝️ 上釉模式：触碰陶身晕染「${this.activeGlaze.name}」`);
+    }
+  }
+
+  public handleDockAction(id: string): void {
+    soundEngine.unlock();
+    if (this.stageMode === 'arrange') {
+      const sp = FLOWER_SPECIES.find((f) => f.id === id);
+      if (sp) {
+        // Avoid double-firing if pointerdown already started dragging this exact species
+        if (this.heldSpeciesId !== sp.id) {
+          this.startFlowerDrag(sp.id, false);
+        }
+      }
+      return;
+    }
+
+    const glaze = GLAZES.find((g) => g.id === id);
+    if (glaze) {
+      this.activeGlaze = glaze;
+      this.activeTool = 'glaze';
+      soundEngine.playDrip();
+      this.flash(`🎨 已选釉色「${glaze.name}」· 伸出食指(☝️)碰触陶器即可上色！`);
+    }
+  }
+
+  // =========================================================================
+  // Per-Frame Update Loop
+  // =========================================================================
+
+  public update(dt: number, frame: HandFrame, elapsed: number): void {
+    const safeDt = Math.min(0.05, dt);
+    if (this.flashTimer > 0) this.flashTimer -= safeDt;
+    if (this.clearConfirmPending) {
+      this.clearConfirmTimer -= safeDt;
+      if (this.clearConfirmTimer <= 0) this.clearConfirmPending = false;
+    }
+
+    // Smooth camera framing transition across stages
+    const camLerp = Math.min(1, safeDt * 6.5);
+    this.camera.position.lerp(this.camTargetPos, camLerp);
+    this.camCurrentLook.lerp(this.camTargetLook, camLerp);
+    this.camera.lookAt(this.camCurrentLook);
+
+    // Update smooth release-to-mouth glide (200ms cubic ease-out) + single damped settle sway (~650ms)
+    for (const stem of this.placedStems) {
+      const grp = this.stemMeshes.get(stem.uid);
+      if (!grp) continue;
+
+      if (stem.dropOffset && stem.dropElapsed !== undefined && stem.dropElapsed < 0.2) {
+        stem.dropElapsed = Math.min(0.2, stem.dropElapsed + safeDt);
+        const u = 1 - stem.dropElapsed / 0.2;
+        const ease = u * u * u;
+        grp.position.set(
+          stem.dropOffset.x * ease,
+          stem.dropOffset.y * ease,
+          stem.dropOffset.z * ease,
+        );
+        if (stem.dropElapsed >= 0.2) {
+          grp.position.set(0, 0, 0);
+          stem.dropOffset = undefined;
+        }
+      }
+
+      if (stem.settleTime < 0.65) {
+        stem.settleTime = Math.min(0.65, stem.settleTime + safeDt);
+        const p = stem.settleTime / 0.65;
+        const sway = p < 1 ? Math.sin(p * Math.PI * 2.2) * (1 - p) * (1 - p) * 0.042 : 0;
+        grp.rotation.z = sway;
+      }
+    }
+
+    if (this.stageMode === 'arrange') {
+      this.updateArrangeMode(safeDt, frame);
+      this.renderer.render(this.scene, this.camera);
+      return;
+    }
+
+    if (this.stageMode === 'inspect') {
+      this.updateInspectMode(safeDt, frame);
+      this.renderer.render(this.scene, this.camera);
+      return;
+    }
+
+    if (this.stageMode === 'photo') {
+      this.updatePhotoMode(safeDt, frame, elapsed);
+      this.renderer.render(this.scene, this.camera);
+      return;
+    }
+
+    this.updateCreateMode(safeDt, frame);
+    this.rebuildVesselGeometry();
+    this.renderer.render(this.scene, this.camera);
+  }
+
+  private updateCreateMode(safeDt: number, frame: HandFrame): void {
+    this.wheelGroup.rotation.y += safeDt * 1.1;
+    this.wheelBaseGroup.rotation.y += safeDt * 1.1;
+
+    this.handSnaps.clear();
+    for (const m of this.contactBeadMeshes) m.visible = false;
+
+    const seenKeys = new Set<string>();
+    let markerSlot = 0;
+    let badge = '';
+
+    for (const hand of frame.hands) {
+      const handKey = `${hand.handedness}-${hand.id}`;
+      seenKeys.add(handKey);
+
+      const wantsSculpt = !hand.isVirtual
+        ? hand.isPinching
+        : hand.isPinching && this.activeTool === 'sculpt';
+      const wantsGlaze = !hand.isVirtual
+        ? hand.gesture === 'point'
+        : hand.isPinching && this.activeTool === 'glaze';
+
+      const rawPt = !hand.isVirtual && hand.gesture === 'point' ? hand.indexTip : hand.pinchPoint;
+      const worldHit = this.screenToVesselPlane(rawPt.x, rawPt.y);
+
+      if (!wantsSculpt) {
+        this.handGrabs.delete(handKey);
+      }
+
+      if (!worldHit) continue;
+
+      const inVerticalBand = worldHit.yLocal >= -0.25 && worldHit.yLocal <= VESSEL_HEIGHT + 0.35;
+      const inHorizBand = Math.abs(worldHit.wx) <= 2.35;
+
+      if (wantsSculpt) {
+        let grab = this.handGrabs.get(handKey);
+        if (!grab && inVerticalBand && inHorizBand) {
+          const side: -1 | 1 =
+            !hand.isVirtual && Math.abs(worldHit.wx) < 0.16
+              ? hand.handedness === 'Left'
+                ? -1
+                : 1
+              : worldHit.wx < 0
+                ? -1
+                : 1;
+          const curR = this.sampleRadiusAtLocalY(worldHit.yLocal);
+          const initialOffset = Math.max(-1.1, Math.min(1.35, Math.abs(worldHit.wx) - curR));
+          grab = { side, radialOffset: initialOffset, lastWorldR: curR };
+          this.handGrabs.set(handKey, grab);
+        }
+
+        if (grab) {
+          const signedOutward = worldHit.wx * grab.side;
+          const targetR = signedOutward - grab.radialOffset;
+          const pullDir = this.sculptAtWorld(worldHit.yLocal, targetR, safeDt);
+
+          const curR = this.sampleRadiusAtLocalY(worldHit.yLocal);
+          if (Math.abs(signedOutward - curR) < Math.abs(grab.radialOffset)) {
+            grab.radialOffset += (signedOutward - curR - grab.radialOffset) * Math.min(1, safeDt * 2.5);
+          }
+
+          const edge = this.computeClayEdgePoint(worldHit.yLocal, grab.side);
+          this.handSnaps.set(handKey, {
+            handKey,
+            snapped: true,
+            magneticPreview: false,
+            edgePos: edge.edgePos,
+            rawPos: rawPt,
+            side: grab.side,
+            mode: 'sculpt',
+            pullDir,
+          });
+
+          if (markerSlot < this.contactBeadMeshes.length) {
+            const bead = this.contactBeadMeshes[markerSlot];
+            bead.visible = true;
+            bead.position.set(edge.worldX, edge.yClamped, edge.worldZ + 0.025);
+            (bead.material as THREE.MeshBasicMaterial).color.setHex(0xffe08a);
+            markerSlot++;
+          }
+
+          badge =
+            pullDir > 0
+              ? '🤏 贴壁吸附拉坯中 · 向外缓慢拉宽'
+              : pullDir < 0
+                ? '🤏 贴壁吸附拉坯中 · 向内缓慢收窄'
+                : '🤏 贴壁吸附拉坯中 · 沿陶壁缓慢修型';
+        }
+      } else if (wantsGlaze) {
+        this.tmpNdc.set(rawPt.x * 2 - 1, 1 - rawPt.y * 2);
+        this.raycaster.setFromCamera(this.tmpNdc, this.camera);
+        this.wheelGroup.updateMatrixWorld(true);
+        const hits = this.raycaster.intersectObject(this.vesselMesh, false);
+
+        if (hits.length > 0) {
+          const hitPt = hits[0].point;
+          const yLocal = hitPt.y - VESSEL_BASE_Y;
+          this.applyGlazeAtWorldY(yLocal, safeDt);
+
+          const side: -1 | 1 = hitPt.x < 0 ? -1 : 1;
+          this.tmpWorld.copy(hitPt).project(this.camera);
+          const surfacePos: Vec2 = {
+            x: (this.tmpWorld.x + 1) * 0.5,
+            y: (1 - this.tmpWorld.y) * 0.5,
+          };
+
+          this.handSnaps.set(handKey, {
+            handKey,
+            snapped: true,
+            magneticPreview: false,
+            edgePos: surfacePos,
+            rawPos: rawPt,
+            side,
+            mode: 'glaze',
+            pullDir: 0,
+          });
+
+          if (markerSlot < this.contactBeadMeshes.length) {
+            const bead = this.contactBeadMeshes[markerSlot];
+            bead.visible = true;
+            bead.position.set(hitPt.x, yLocal, hitPt.z + 0.025);
+            (bead.material as THREE.MeshBasicMaterial).color.setHex(this.activeGlaze.hex);
+            markerSlot++;
+          }
+
+          badge = `☝️ 指尖接触陶身 · 正在晕染「${this.activeGlaze.name}」`;
+        } else {
+          badge = `☝️ 已蘸「${this.activeGlaze.name}」· 指尖碰触陶器即可上色`;
+        }
+      } else if (inVerticalBand && inHorizBand && !(hand.isVirtual && this.activeTool === 'glaze')) {
+        const side: -1 | 1 =
+          !hand.isVirtual && Math.abs(worldHit.wx) < 0.16
+            ? hand.handedness === 'Left'
+              ? -1
+              : 1
+            : worldHit.wx < 0
+              ? -1
+              : 1;
+        const edge = this.computeClayEdgePoint(worldHit.yLocal, side);
+        const screenDist = Math.hypot(rawPt.x - edge.edgePos.x, rawPt.y - edge.edgePos.y);
+        if (screenDist < 0.16) {
+          this.handSnaps.set(handKey, {
+            handKey,
+            snapped: false,
+            magneticPreview: true,
+            edgePos: edge.edgePos,
+            rawPos: rawPt,
+            side,
+            mode: this.activeTool,
+            pullDir: 0,
+          });
+        }
+      }
+    }
+
+    for (const k of Array.from(this.handGrabs.keys())) {
+      if (!seenKeys.has(k)) this.handGrabs.delete(k);
+    }
+
+    this.currentGestureBadge =
+      badge || '🤏 捏合吸附瓶壁拉坯 · ☝️ 伸食指碰触陶身上釉';
+  }
+
+  private updateArrangeMode(safeDt: number, frame: HandFrame): void {
+    // Keep vase grounded cleanly at front angle
+    this.wheelGroup.position.lerp(new THREE.Vector3(0, VESSEL_CENTER_Y, 0), Math.min(1, safeDt * 8));
+    this.wheelGroup.rotation.x *= Math.exp(-safeDt * 8);
+    this.wheelGroup.rotation.y *= Math.exp(-safeDt * 8);
+    this.wheelGroup.scale.setScalar(1);
+
+    if (this.heldArmTimer > 0) this.heldArmTimer -= safeDt;
+
+    // Tracking lost > 250ms in camera mode cancels unstable pick cleanly
+    if (!frame.isVirtualMode && frame.trackingLostMs > 250) {
+      if (this.heldSpeciesId) {
+        this.cancelHeldFlower();
+      }
+      this.draggingStemUid = null;
+      this.arrangeCursorVisual = null;
+      return;
+    }
+
+    const hand = frame.hands[0] ?? null;
+    const mouthPos = this.getMouthScreenPos();
+
+    if (!hand) {
+      this.arrangeCursorVisual = this.heldSpeciesId
+        ? {
+            snappedToMouth: false,
+            mouthPos,
+            holdingFlowerName: getFlowerSpecies(this.heldSpeciesId).name,
+            hoveredStemName: null,
+            draggingStemName: null,
+            pullingOut: false,
+          }
+        : null;
+      return;
+    }
+
+    const pt = hand.pinchPoint;
+    const worldHit = this.screenToVesselPlane(pt.x, pt.y);
+
+    // 1. Holding a newly selected flower preview: 1:1 silky hand-following with ZERO mid-drag snapping!
+    // Snaps smoothly into the nearest mouth slot ONLY upon release!
+    if (this.heldSpeciesId) {
+      const sp = getFlowerSpecies(this.heldSpeciesId);
+      const distToMouth = Math.hypot(pt.x - mouthPos.x, pt.y - mouthPos.y);
+      const nearMouth =
+        distToMouth < 0.25 ||
+        (worldHit !== null && Math.abs(worldHit.wx) < 1.38 && worldHit.yLocal > VESSEL_HEIGHT * 0.42);
+
+      // Keep the translucent 3D flower glued directly 1:1 to the user's hand while moving!
+      if (this.previewStemMesh && worldHit) {
+        const stemMidY = VESSEL_HEIGHT + sp.outHeightRatio * VESSEL_HEIGHT * 0.42;
+        const targetPos = new THREE.Vector3(
+          worldHit.wx,
+          worldHit.yLocal - stemMidY,
+          0.26,
+        );
+        if (this.previewNeedsInitialPos) {
+          this.previewStemMesh.position.copy(targetPos);
+          this.previewNeedsInitialPos = false;
+        } else {
+          // Ultra-responsive direct follow (no sluggish drag or jarring snap mid-flight!)
+          this.previewStemMesh.position.lerp(targetPos, Math.min(1, safeDt * 38));
+        }
+      }
+
+      // Quietly compute best open slot for release (do NOT snap or rebuild preview while dragging!)
+      const dropSlot = nearMouth ? this.pickNearestOpenSlot(worldHit?.wx ?? 0) : null;
+      this.previewSnappedSlot = dropSlot ? dropSlot.slotIndex : null;
+      if (dropSlot) {
+        this.previewSnappedAzimuth = dropSlot.azimuth;
+      }
+
+      this.arrangeCursorVisual = {
+        snappedToMouth: nearMouth && dropSlot !== null,
+        mouthPos,
+        holdingFlowerName: sp.name,
+        hoveredStemName: null,
+        draggingStemName: null,
+        pullingOut: false,
+      };
+
+      // Confirm insertion:
+      // 1) Continuous pinch/mouse drag from flower palette -> drag to vase mouth -> release to drop in!
+      // 2) Quick tap/click on flower card (released while still over right palette) -> stays in carry mode -> click/pinch at mouth to drop in!
+      if (this.heldArmTimer <= 0) {
+        if (this.heldInteractionMode === 'drag') {
+          if (!hand.isPinching) {
+            if (nearMouth && this.previewSnappedSlot !== null) {
+              this.commitHeldFlower(this.previewSnappedSlot, this.previewSnappedAzimuth);
+              return;
+            }
+            // If user did a quick tap on the right palette without dragging out, smoothly switch to carry mode!
+            if (pt.x >= 0.72) {
+              this.heldInteractionMode = 'carry';
+              this.heldPinchWasReleased = true;
+            } else {
+              this.cancelHeldFlower();
+              this.flash('靠近瓶口再松手放入花枝');
+              return;
+            }
+          }
+        } else {
+          // Carry mode: wait for next pinch/click at the vase mouth
+          if (!hand.isPinching) {
+            this.heldPinchWasReleased = true;
+          } else if (this.heldPinchWasReleased && hand.isPinching) {
+            if (nearMouth && this.previewSnappedSlot !== null) {
+              this.commitHeldFlower(this.previewSnappedSlot, this.previewSnappedAzimuth);
+            } else if (pt.x < 0.74) {
+              this.cancelHeldFlower();
+              this.flash('靠近瓶口放入花枝');
+            }
+            return;
+          }
+        }
+      }
+
+      this.currentGestureBadge = nearMouth
+        ? this.heldInteractionMode === 'drag'
+          ? `🌿 已吸附瓶口 · 松手放入「${sp.name}」`
+          : `🌿 已吸附瓶口 · 点击/捏合放入「${sp.name}」`
+        : `🤏 拖动「${sp.name}」移向瓶口放入`;
+      return;
+    }
+
+    // 2. Adjusting or pulling out an already inserted stem!
+    if (this.draggingStemUid !== null) {
+      const stem = this.placedStems.find((s) => s.uid === this.draggingStemUid);
+      if (!stem || !this.dragStartPos || !this.dragInitialStem) {
+        this.draggingStemUid = null;
+        return;
+      }
+      const sp = getFlowerSpecies(stem.speciesId);
+
+      if (hand.isPinching) {
+        const dx = pt.x - this.dragStartPos.x;
+        const dy = pt.y - this.dragStartPos.y;
+        const pullDownWorld = dy * 4.2;
+
+        if (pullDownWorld > 0.18 * VESSEL_HEIGHT) {
+          this.dragPullingOut = true;
+        } else {
+          this.dragPullingOut = false;
+          // Horizontal drag -> azimuth rotation; vertical drag -> heightOffset (±0.12H) + slight tilt
+          stem.azimuth = this.dragInitialStem.azimuth + dx * 3.8;
+          const hLimit = 0.12 * VESSEL_HEIGHT;
+          stem.heightOffset = Math.max(-hLimit, Math.min(hLimit, this.dragInitialStem.heightOffset - dy * 1.4));
+          stem.tiltOffset = Math.max(-0.22, Math.min(0.26, this.dragInitialStem.tiltOffset + Math.abs(dx) * 0.45));
+          stem.twistAngle = this.dragInitialStem.twistAngle + hand.tiltAngle * 0.45;
+          this.rebuildSingleFlowerMesh(stem);
+        }
+
+        this.arrangeCursorVisual = {
+          snappedToMouth: false,
+          mouthPos,
+          holdingFlowerName: null,
+          hoveredStemName: null,
+          draggingStemName: sp.name,
+          pullingOut: this.dragPullingOut,
+        };
+        this.currentGestureBadge = this.dragPullingOut
+          ? `⬇️ 松手即可拔出「${sp.name}」`
+          : `🤏 正在调整「${sp.name}」方向与高低`;
+      } else {
+        // Released pinch -> commit pull-out or adjustment
+        if (this.dragPullingOut) {
+          this.placedStems = this.placedStems.filter((s) => s.uid !== stem.uid);
+          this.rebuildAllFlowerMeshes();
+          soundEngine.playDrip();
+          this.flash(`已拔出「${sp.name}」，点「↶ 撤回」可恢复`);
+        } else {
+          stem.settleTime = 0.25;
+        }
+        this.draggingStemUid = null;
+        this.dragStartPos = null;
+        this.dragInitialStem = null;
+        this.dragPullingOut = false;
+      }
+      return;
+    }
+
+    // 3. Hover raycast over existing inserted stems
+    this.tmpNdc.set(pt.x * 2 - 1, 1 - pt.y * 2);
+    this.raycaster.setFromCamera(this.tmpNdc, this.camera);
+    this.arrangementGroup.updateMatrixWorld(true);
+    const stemHits = this.raycaster.intersectObjects(this.arrangementGroup.children, true);
+    const hitUid = stemHits.length > 0 ? (stemHits[0].object.userData.stemUid as number | undefined) ?? null : null;
+    this.hoveredStemUid = hitUid;
+
+    if (hitUid !== null) {
+      const stem = this.placedStems.find((s) => s.uid === hitUid);
+      const sp = stem ? getFlowerSpecies(stem.speciesId) : null;
+      if (hand.isPinching && stem) {
+        this.pushUndoSnapshot();
+        this.draggingStemUid = hitUid;
+        this.dragStartPos = { ...pt };
+        this.dragInitialStem = { ...stem };
+        this.dragPullingOut = false;
+        return;
+      }
+      this.arrangeCursorVisual = {
+        snappedToMouth: false,
+        mouthPos,
+        holdingFlowerName: null,
+        hoveredStemName: sp?.name ?? null,
+        draggingStemName: null,
+        pullingOut: false,
+      };
+      this.currentGestureBadge = sp ? `✋ 捏住可调整「${sp.name}」，向下拉可拔出` : this.currentGestureBadge;
+    } else {
+      this.arrangeCursorVisual = {
+        snappedToMouth: false,
+        mouthPos,
+        holdingFlowerName: null,
+        hoveredStemName: null,
+        draggingStemName: null,
+        pullingOut: false,
+      };
+      this.currentGestureBadge =
+        this.placedStems.length === 0
+          ? '🌿 从右侧花材板选 1 枝主花或姿态枝放入瓶口'
+          : `🌿 已插 ${this.placedStems.length}/${MAX_TOTAL_STEMS} 枝 · 可继续添枝或捏住花枝微调`;
+    }
+  }
+
+  private updateInspectMode(dt: number, frame: HandFrame): void {
+    const k = Math.min(1, dt * 8);
+    // Keep vase+flower pivot cleanly centered around VESSEL_CENTER_Y; camera auto-frames full composite!
+    this.wheelGroup.position.x += (0 - this.wheelGroup.position.x) * k;
+    this.wheelGroup.position.y += (VESSEL_CENTER_Y - this.wheelGroup.position.y) * k;
+    this.wheelGroup.position.z += (0 - this.wheelGroup.position.z) * k;
+    const nextScale = this.wheelGroup.scale.x + (1.0 - this.wheelGroup.scale.x) * k;
+    this.wheelGroup.scale.setScalar(nextScale);
+
+    const pinchingHand =
+      frame.hands.find((h) => `${h.handedness}-${h.id}` === this.inspectDragHandKey && h.isPinching) ??
+      frame.hands.find((h) => h.isPinching);
+
+    if (pinchingHand) {
+      const hKey = `${pinchingHand.handedness}-${pinchingHand.id}`;
+      const pt = pinchingHand.pinchPoint;
+      if (this.inspectDragPos && this.inspectDragHandKey === hKey) {
+        const dx = pt.x - this.inspectDragPos.x;
+        const dy = pt.y - this.inspectDragPos.y;
+        const yawStep = dx * 5.6;
+        const pitchStep = dy * 4.0;
+        this.inspectYaw += yawStep;
+        this.inspectPitch = Math.max(-1.05, Math.min(1.05, this.inspectPitch + pitchStep));
+        this.inspectVelYaw = yawStep / Math.max(0.008, dt);
+        this.inspectVelPitch = pitchStep / Math.max(0.008, dt);
+      }
+      this.inspectDragPos = { ...pt };
+      this.inspectDragHandKey = hKey;
+    } else {
+      this.inspectDragPos = null;
+      this.inspectDragHandKey = null;
+      const damp = Math.exp(-dt * 4.2);
+      this.inspectVelYaw *= damp;
+      this.inspectVelPitch *= damp;
+      this.inspectYaw += this.inspectVelYaw * dt;
+      this.inspectPitch = Math.max(-1.05, Math.min(1.05, this.inspectPitch + this.inspectVelPitch * dt));
+    }
+
+    this.wheelGroup.rotation.y = this.inspectYaw;
+    this.wheelGroup.rotation.x = this.inspectPitch;
+  }
+
+  private updatePhotoMode(dt: number, frame: HandFrame, elapsed: number): void {
+    const anchor = frame.palmAnchor ?? this.palmAnchor ?? { x: 0.5, y: 0.62 };
+    const targetX = (anchor.x - 0.5) * 2.2;
+    const targetY = VESSEL_CENTER_Y + (0.6 - anchor.y) * 1.4;
+    this.wheelGroup.scale.setScalar(0.92);
+    this.wheelGroup.position.x += (targetX - this.wheelGroup.position.x) * Math.min(1, dt * 8);
+    this.wheelGroup.position.y += (targetY - this.wheelGroup.position.y) * Math.min(1, dt * 8);
+    this.wheelGroup.position.z += (0 - this.wheelGroup.position.z) * Math.min(1, dt * 8);
+    this.wheelGroup.rotation.y = this.inspectYaw + elapsed * 0.35;
+    this.wheelGroup.rotation.x = Math.max(-0.32, Math.min(0.32, this.inspectPitch));
+  }
+
+  public getHudState(): SceneHudState {
+    if (this.stageMode === 'arrange') {
+      const catSpecies = FLOWER_SPECIES.filter((f) => f.category === this.activeFlowerCat);
+      const count = this.placedStems.length;
+      const defaultHint = this.heldSpeciesId
+        ? `🌿 将「${getFlowerSpecies(this.heldSpeciesId).name}」移到瓶口吸附处放入`
+        : '🌿 选右侧花材移至瓶口放入 · 捏住已插花枝调高低或向下拔出';
+
+      return {
+        title: '器叙',
+        subtitle: '器花雅集',
+        hint: this.flashTimer > 0 ? this.flashText : defaultHint,
+        gestureBadge: this.currentGestureBadge,
+        metrics: [
+          { label: '已插花枝', value: `${count}/${MAX_TOTAL_STEMS}` },
+          { label: '雅致配比', value: '1主+1枝+3叶' },
+        ],
+        subModes: [
+          { id: 'main', label: `主花 ${this.getCategoryCount('main')}/${CATEGORY_LIMITS.main}`, active: this.activeFlowerCat === 'main' },
+          { id: 'branch', label: `姿态枝 ${this.getCategoryCount('branch')}/${CATEGORY_LIMITS.branch}`, active: this.activeFlowerCat === 'branch' },
+          { id: 'leaf', label: `衬叶 ${this.getCategoryCount('leaf')}/${CATEGORY_LIMITS.leaf}`, active: this.activeFlowerCat === 'leaf' },
+        ],
+        dockTitle: `花材 · ${count}/${MAX_TOTAL_STEMS}`,
+        dockItems: catSpecies.map((sp) => {
+          const placed = this.hasSpeciesPlaced(sp.id);
+          const check = this.canAddSpecies(sp.id);
+          return {
+            id: sp.id,
+            label: sp.name,
+            icon: '🌿',
+            svg: sp.silhouetteSvg,
+            colors: sp.colors,
+            active: this.heldSpeciesId === sp.id,
+            disabled: !check.ok && this.heldSpeciesId !== sp.id,
+            badge: placed ? '已满' : !check.ok ? '已满' : '0/1',
+          };
+        }),
+        canPhoto: true,
+        photoLabel: '完成瓶花 · 去赏器 →',
+      };
+    }
+
+    const glazedPct = Math.round((this.glazedRings.reduce((a, b) => a + b, 0) / RING_COUNT) * 100);
+    const defaultHint = '🤏 捏住吸附陶壁拉坯 ｜ ☝️ 伸食指碰触陶身上釉';
+
+    return {
+      title: '器叙',
+      subtitle: '器花雅集',
+      hint: this.flashTimer > 0 ? this.flashText : defaultHint,
+      gestureBadge: this.currentGestureBadge,
+      metrics: [
+        { label: '当前釉色', value: this.activeGlaze.name },
+        { label: '施釉覆盖', value: `${glazedPct}%` },
+      ],
+      subModes: [
+        { id: 'sculpt', label: '🤏 捏合拉坯', active: this.activeTool === 'sculpt' },
+        { id: 'glaze', label: '☝️ 食指施釉', active: this.activeTool === 'glaze' },
+      ],
+      dockTitle: '釉色',
+      dockItems: GLAZES.map((g) => ({
+        id: g.id,
+        label: g.name,
+        icon: '●',
+        color: g.css,
+        active: this.activeGlaze.id === g.id && this.activeTool === 'glaze',
+      })),
+      canPhoto: true,
+      photoLabel: '继续瓶花 →',
+    };
+  }
+
+  public getVerdict(): DishVerdict {
+    const glazes = Array.from(this.usedGlazes);
+    const glazeDesc = glazes.length > 0 ? glazes.slice(0, 2).join('·') : '素胎原泥';
+    const flowers = this.placedStems.map((s) => getFlowerSpecies(s.speciesId).name);
+
+    if (flowers.length > 0) {
+      const flowerSummary = flowers.slice(0, 2).join('、');
+      return {
+        stars: '器花雅集',
+        title: `${glazeDesc} · 瓶花雅作`,
+        subtitle: `制器留形，折枝成景 · 配${flowerSummary}`,
+        stats: `器釉 ${glazeDesc}  ·  折枝 ${flowers.length} 枝`,
+        accentColor: '#C64A32',
+        sceneLabel: '器叙 · 器花雅集',
+        sceneEn: '',
+        theme: 'pottery',
+      };
+    }
+
+    return {
+      stars: '器花雅集',
+      title: glazes.length > 0 ? `${glazes[0]}釉 · 手作雅器` : '素心原泥 · 手作陶坯',
+      subtitle: '制器留形，素手成景',
+      stats: `器釉 ${glazeDesc}  ·  手作拉坯`,
+      accentColor: '#C64A32',
+      sceneLabel: '器叙 · 器花雅集',
+      sceneEn: '',
+      theme: 'pottery',
+    };
+  }
+}

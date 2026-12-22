@@ -1,0 +1,1187 @@
+:root {
+  --ease-enter: cubic-bezier(0.22, 0.8, 0.25, 1);
+  --ease-exit: cubic-bezier(0.4, 0, 1, 1);
+  --hud-shadow: 0 10px 28px rgba(8, 14, 12, 0.28);
+  --font-serif: "Songti SC", "Noto Serif SC", "STSong", "Source Han Serif CN", Georgia, serif;
+  --font-sans: "PingFang SC", "Noto Sans SC", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+/* =========================================================================
+   「器叙 · 器花雅集」 Song-Dynasty Deep Pine-Celadon Exhibition Theme
+   ========================================================================= */
+body[data-scene="pottery"] {
+  --bg-gradient: linear-gradient(164deg, #182D27 0%, #263A31 52%, #465342 100%);
+  --accent: #C64A32;
+  --accent-alt: #DEB98A;
+  --gold-line: rgba(200, 183, 131, 0.55);
+  --gold-hairline: rgba(200, 183, 131, 0.18);
+  --gold-soft: rgba(200, 183, 131, 0.35);
+  --danger: #D95543;
+  --hud-bg: rgba(21, 35, 30, 0.86);
+  --hud-border: rgba(200, 183, 131, 0.52);
+  --text-main: #F4EFE4;
+  --text-sub: #C5C8BC;
+  --tile-bg: rgba(244, 239, 228, 0.045);
+  --tile-hover: rgba(222, 185, 138, 0.12);
+  --tile-active-bg: rgba(222, 185, 138, 0.11);
+  --btn-text-on-accent: #FDF8F0;
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+html,
+body {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  font-family: var(--font-sans);
+  color: var(--text-main);
+  background: #182D27;
+}
+
+.hidden {
+  display: none !important;
+}
+
+.app-shell {
+  position: relative;
+  width: 100vw;
+  height: 100vh;
+  overflow: hidden;
+}
+
+/* =========================================================================
+   Antique Gallery Backdrop (Pine-Celadon, Distant Mountains, Skylight, Desk)
+   ========================================================================= */
+.scene-backdrop {
+  position: absolute;
+  inset: 0;
+  background: var(--bg-gradient);
+  z-index: 0;
+  overflow: hidden;
+}
+
+/* Central warm radial glow behind the vessel (#6E8068 up to 34%) */
+.backdrop-center-glow {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(
+    ellipse 46% 48% at 50% 38%,
+    rgba(110, 128, 104, 0.34) 0%,
+    rgba(110, 128, 104, 0.14) 45%,
+    rgba(24, 45, 39, 0) 74%
+  );
+  pointer-events: none;
+}
+
+/* Minimalist Song-style distant mountain contours (14-30% height, <=1px blur) */
+.backdrop-mountains {
+  position: absolute;
+  top: 6%;
+  left: 0;
+  width: 100%;
+  height: 36%;
+  filter: blur(0.8px);
+  pointer-events: none;
+}
+
+/* Subtle diagonal window light shafts from upper-right to center stage only */
+.backdrop-light-ray {
+  position: absolute;
+  inset: 0;
+  background:
+    linear-gradient(128deg, rgba(229, 212, 174, 0) 26%, rgba(229, 212, 174, 0.065) 36%, rgba(229, 212, 174, 0) 44%),
+    linear-gradient(128deg, rgba(229, 212, 174, 0) 48%, rgba(229, 212, 174, 0.05) 55%, rgba(229, 212, 174, 0) 63%);
+  mask-image: radial-gradient(ellipse 52% 58% at 50% 42%, #000 35%, transparent 80%);
+  -webkit-mask-image: radial-gradient(ellipse 52% 58% at 50% 42%, #000 35%, transparent 80%);
+  pointer-events: none;
+}
+
+/* Warm dark-wood exhibition desk horizon (bottom 76-100%) */
+.backdrop-desk-horizon {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 24%;
+  background: linear-gradient(180deg, rgba(48, 39, 31, 0) 0%, rgba(48, 39, 31, 0.72) 28%, #211D19 100%);
+  pointer-events: none;
+}
+
+/* Ultra-subtle silk/paper fiber texture (opacity 0.03) */
+.backdrop-grain {
+  position: absolute;
+  inset: 0;
+  opacity: 0.032;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='64' height='64' viewBox='0 0 64 64'%3E%3Cpath d='M0 16h64M0 48h64M16 0v64M48 0v64' stroke='%23E5D4AE' stroke-width='0.4' opacity='0.5'/%3E%3Ccircle cx='12' cy='28' r='0.6' fill='%23F4EFE4'/%3E%3Ccircle cx='44' cy='10' r='0.5' fill='%23F4EFE4'/%3E%3Ccircle cx='54' cy='52' r='0.6' fill='%23E5D4AE'/%3E%3C/svg%3E");
+  background-repeat: repeat;
+  pointer-events: none;
+}
+
+.ar-video {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transform: scaleX(-1);
+  z-index: 1;
+}
+
+/* Real-time camera beauty filter */
+body[data-beauty="natural"] .pip-video,
+body[data-beauty="natural"] .ar-video {
+  filter: brightness(1.07) contrast(0.95) saturate(1.08);
+}
+
+body[data-beauty="soft"] .pip-video,
+body[data-beauty="soft"] .ar-video {
+  filter: brightness(1.13) contrast(0.92) saturate(1.06) blur(0.35px);
+}
+
+body[data-beauty="off"] .pip-video,
+body[data-beauty="off"] .ar-video {
+  filter: none;
+}
+
+.beauty-glow {
+  pointer-events: none;
+  mix-blend-mode: soft-light;
+}
+
+.ar-beauty-glow,
+.pip-beauty-glow {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+}
+
+body[data-beauty="natural"] .beauty-glow {
+  background: radial-gradient(circle at 50% 42%, rgba(255, 226, 214, 0.28) 0%, rgba(255, 240, 232, 0.1) 70%);
+}
+
+body[data-beauty="soft"] .beauty-glow {
+  background: radial-gradient(circle at 50% 42%, rgba(255, 234, 228, 0.42) 0%, rgba(255, 244, 240, 0.18) 72%);
+}
+
+body[data-beauty="off"] .beauty-glow {
+  display: none !important;
+}
+
+.stage-container {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+}
+
+.stage-overlay {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 40;
+}
+
+/* =========================================================================
+   Shared Exhibition Plaque Frame (double hairline + 8px subtle gold corners)
+   ========================================================================= */
+.plaque-frame {
+  position: relative;
+  border: 1px solid var(--gold-line);
+  box-shadow: var(--hud-shadow);
+  backdrop-filter: blur(12px);
+}
+
+.plaque-frame::before {
+  content: "";
+  position: absolute;
+  inset: 4px;
+  border: 1px solid var(--gold-hairline);
+  border-radius: inherit;
+  pointer-events: none;
+  z-index: 1;
+}
+
+.corner-tick {
+  position: absolute;
+  width: 8px;
+  height: 8px;
+  pointer-events: none;
+  z-index: 4;
+}
+
+.corner-tick.tl {
+  top: 2px;
+  left: 2px;
+  border-top: 1.5px solid #DEB98A;
+  border-left: 1.5px solid #DEB98A;
+}
+
+.corner-tick.tr {
+  top: 2px;
+  right: 2px;
+  border-top: 1.5px solid #DEB98A;
+  border-right: 1.5px solid #DEB98A;
+}
+
+.corner-tick.bl {
+  bottom: 2px;
+  left: 2px;
+  border-bottom: 1.5px solid #DEB98A;
+  border-left: 1.5px solid #DEB98A;
+}
+
+.corner-tick.br {
+  bottom: 2px;
+  right: 2px;
+  border-bottom: 1.5px solid #DEB98A;
+  border-right: 1.5px solid #DEB98A;
+}
+
+/* =========================================================================
+   Top-Left Brand Plaque: 器叙 / 器花雅集 / QI XU STUDIO
+   ========================================================================= */
+.scene-header {
+  position: absolute;
+  left: 28px;
+  top: 20px;
+  max-width: 240px;
+  z-index: 10;
+  pointer-events: none;
+}
+
+.brand-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.scene-title {
+  font-family: var(--font-serif);
+  font-weight: 600;
+  font-size: 26px;
+  line-height: 30px;
+  color: var(--text-main);
+  letter-spacing: 2px;
+}
+
+.brand-seal {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 2px;
+  border: 1px solid #C64A32;
+  color: #E06B53;
+  background: rgba(198, 74, 50, 0.12);
+  font-family: var(--font-serif);
+  font-size: 8px;
+  line-height: 1;
+  font-weight: 700;
+  letter-spacing: 0;
+  transform: rotate(0.5deg);
+}
+
+.scene-subtitle {
+  margin-top: 5px;
+  font-family: var(--font-serif);
+  font-size: 11px;
+  line-height: 15px;
+  letter-spacing: 3px;
+  color: #E2D5B8;
+  font-weight: 500;
+}
+
+.scene-en {
+  margin-top: 3px;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  line-height: 12px;
+  letter-spacing: 1.8px;
+  color: rgba(197, 200, 188, 0.65);
+}
+
+/* =========================================================================
+   Top-Center Museum Plaque 4-Step Bar (520x42px, top=18px, hairline top/bottom)
+   ========================================================================= */
+.step-bar {
+  position: absolute;
+  top: 18px;
+  left: 50%;
+  transform: translateX(-50%);
+  min-width: 490px;
+  height: 44px;
+  padding: 0 22px;
+  background: rgba(21, 35, 30, 0.72);
+  border-top: 1px solid var(--gold-soft);
+  border-bottom: 1px solid var(--gold-soft);
+  backdrop-filter: blur(10px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  z-index: 12;
+  white-space: nowrap;
+}
+
+.step-pill {
+  position: relative;
+  height: 44px;
+  border: none;
+  background: transparent;
+  color: rgba(197, 200, 188, 0.72);
+  padding: 0 8px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  transition: color 180ms var(--ease-enter);
+}
+
+.step-pill:hover {
+  color: var(--text-main);
+}
+
+.step-pill.active {
+  color: var(--text-main);
+}
+
+.step-pill.active::after {
+  content: "";
+  position: absolute;
+  left: 6px;
+  right: 6px;
+  bottom: 5px;
+  height: 1px;
+  background: #DEB98A;
+}
+
+.step-num {
+  font-family: var(--font-mono);
+  font-size: 9px;
+  line-height: 1;
+  color: #C8B783;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 15px;
+  padding: 0 2px;
+  border-radius: 2px;
+  transition: background 180ms ease, color 180ms ease;
+}
+
+.step-pill.active .step-num {
+  background: #C64A32;
+  color: #FFF8F0;
+}
+
+.step-label {
+  font-family: var(--font-serif);
+  font-size: 13px;
+  letter-spacing: 1.2px;
+  font-weight: 600;
+}
+
+.step-sep {
+  width: 18px;
+  height: 1px;
+  background: rgba(200, 183, 131, 0.34);
+  font-size: 0;
+  display: inline-block;
+}
+
+/* =========================================================================
+   Right Exhibition Plaque Dock (252px wide, 10px radius, double gold frame)
+   ========================================================================= */
+.action-dock {
+  position: absolute;
+  right: 22px;
+  top: 76px;
+  width: 252px;
+  max-height: calc(100vh - 96px);
+  overflow-y: auto;
+  padding: 14px 12px 13px;
+  border-radius: 10px;
+  background: var(--hud-bg);
+  z-index: 11;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.dock-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--gold-hairline);
+}
+
+.dock-title {
+  font-family: var(--font-serif);
+  font-size: 15px;
+  line-height: 20px;
+  font-weight: 600;
+  letter-spacing: 1px;
+  color: var(--text-main);
+}
+
+.dock-head-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.icon-mini-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  border: 1px solid var(--gold-soft);
+  background: var(--tile-bg);
+  color: var(--text-main);
+  font-size: 13px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform 120ms var(--ease-enter), background 160ms var(--ease-enter);
+}
+
+.icon-mini-btn:active {
+  transform: scale(0.95);
+}
+
+.submode-bar {
+  display: flex;
+  gap: 4px;
+  background: rgba(12, 22, 18, 0.45);
+  padding: 3px;
+  border-radius: 7px;
+  border: 1px solid var(--gold-hairline);
+}
+
+.submode-btn {
+  flex: 1;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  padding: 6px 4px;
+  background: transparent;
+  color: var(--text-sub);
+  font-size: 11px;
+  line-height: 15px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: background 180ms ease, color 180ms ease, border-color 180ms ease;
+}
+
+.submode-btn.active {
+  background: rgba(222, 185, 138, 0.14);
+  border-color: rgba(222, 185, 138, 0.55);
+  color: #FAF3E6;
+  font-weight: 600;
+}
+
+.dock-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px;
+}
+
+.dock-tile {
+  position: relative;
+  min-height: 64px;
+  border-radius: 8px;
+  border: 1px solid rgba(200, 183, 131, 0.24);
+  background: var(--tile-bg);
+  color: var(--text-main);
+  padding: 7px 6px;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  transition: transform 160ms var(--ease-enter), background 160ms ease, border-color 160ms ease, box-shadow 160ms ease;
+}
+
+.dock-tile:hover {
+  background: var(--tile-hover);
+  border-color: rgba(222, 185, 138, 0.48);
+}
+
+.dock-tile:active {
+  transform: scale(0.97);
+}
+
+/* Active state: warm-gold double border + 6px top-right gold dot (NO solid red fill!) */
+.dock-tile.active {
+  background: var(--tile-active-bg);
+  border-color: #DEB98A;
+  box-shadow: inset 0 0 0 2px rgba(21, 35, 30, 0.85), inset 0 0 0 3px rgba(222, 185, 138, 0.36);
+}
+
+.dock-tile.active::after {
+  content: "";
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #DEB98A;
+}
+
+.dock-tile-icon {
+  font-size: 18px;
+  line-height: 1;
+}
+
+.glaze-swatch {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: 2px solid rgba(244, 239, 228, 0.72);
+  box-shadow: inset 0 -3px 5px rgba(0, 0, 0, 0.3), 0 2px 6px rgba(0, 0, 0, 0.22);
+}
+
+.beauty-pill {
+  background: rgba(222, 185, 138, 0.18);
+  color: #F4EFE4;
+  font-weight: 500;
+}
+
+/* Mid-air magnetic lock: 1px warm-gold double frame + subtle lift (160ms) */
+button.hand-hover {
+  outline: 1.5px solid #DEB98A;
+  outline-offset: 2px;
+  box-shadow: 0 0 0 1px rgba(222, 185, 138, 0.38), 0 6px 16px rgba(8, 14, 12, 0.32);
+  transform: translateY(-1px);
+  transition: transform 160ms var(--ease-enter), outline-color 160ms ease, box-shadow 160ms ease;
+}
+
+button.hand-pinch-click {
+  transform: scale(0.95) !important;
+}
+
+.dock-tile-label {
+  font-size: 13px;
+  line-height: 16px;
+  font-weight: 500;
+  color: var(--text-main);
+  white-space: nowrap;
+}
+
+/* Botanical flower card styling */
+.dock-tile.flower-card {
+  min-height: 82px;
+  padding: 6px 6px 7px;
+  gap: 3px;
+}
+
+.dock-tile.flower-card.active {
+  transform: translateY(-2px);
+}
+
+.dock-tile.flower-card:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+.flower-svg-wrap {
+  width: 44px;
+  height: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.flower-svg-wrap svg {
+  width: 44px;
+  height: 44px;
+}
+
+.flower-meta-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+}
+
+.flower-color-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.55);
+}
+
+.flower-badge {
+  position: absolute;
+  top: 5px;
+  left: 6px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  line-height: 13px;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: rgba(14, 24, 20, 0.68);
+  color: var(--text-sub);
+}
+
+.dock-tile.flower-card:disabled .flower-badge {
+  color: #DEB98A;
+}
+
+.arrange-tools-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 7px;
+}
+
+.arrange-sec-btn {
+  height: 40px;
+  border-radius: 8px;
+  border: 1px solid var(--gold-soft);
+  background: rgba(18, 32, 27, 0.8);
+  color: var(--text-main);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 150ms ease, border-color 150ms ease;
+}
+
+.arrange-sec-btn:hover {
+  background: var(--tile-hover);
+}
+
+.arrange-sec-btn.confirm-danger {
+  border-color: var(--danger);
+  background: rgba(198, 74, 50, 0.25);
+  color: #FFE7E2;
+}
+
+.metrics-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+.metric-item {
+  padding: 5px 8px;
+  border-radius: 6px;
+  background: rgba(12, 22, 18, 0.42);
+  border: 1px solid var(--gold-hairline);
+}
+
+.metric-label {
+  font-size: 10px;
+  line-height: 14px;
+  color: var(--text-sub);
+}
+
+.metric-value {
+  margin-top: 1px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 600;
+  color: var(--text-main);
+}
+
+.photo-trigger-btn {
+  height: 44px;
+  border-radius: 8px;
+  border: 1px solid rgba(222, 185, 138, 0.35);
+  background: var(--accent);
+  color: var(--btn-text-on-accent);
+  font-family: var(--font-serif);
+  font-size: 14px;
+  letter-spacing: 1px;
+  font-weight: 600;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  transition: transform 120ms var(--ease-enter), opacity 160ms var(--ease-enter);
+}
+
+.photo-trigger-btn:active {
+  transform: scale(0.97);
+}
+
+/* =========================================================================
+   Bottom-Center Gesture Shadow Window (手势影窗: 320x190px, bottom=16px)
+   ========================================================================= */
+.pip-card {
+  position: absolute;
+  left: 50%;
+  bottom: 16px;
+  transform: translateX(-50%);
+  width: 320px;
+  height: 190px;
+  border-radius: 8px;
+  overflow: hidden;
+  background: rgba(17, 29, 25, 0.92);
+  z-index: 12;
+}
+
+.pip-video {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transform: scaleX(-1);
+}
+
+.pip-skeleton {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.pip-fallback {
+  position: absolute;
+  inset: 0 0 28px 0;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 10px;
+  z-index: 2;
+}
+
+.pip-window-tag {
+  font-family: var(--font-serif);
+  font-size: 13px;
+  letter-spacing: 3px;
+  color: #E2D5B8;
+  opacity: 0.85;
+}
+
+.pip-cam-cta {
+  height: 34px;
+  padding: 0 18px;
+  border-radius: 6px;
+  border: 1px solid rgba(222, 185, 138, 0.42);
+  background: var(--accent);
+  color: var(--btn-text-on-accent);
+  font-family: var(--font-serif);
+  font-size: 12px;
+  letter-spacing: 1px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.pip-status-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 28px;
+  padding: 0 10px;
+  background: rgba(12, 22, 18, 0.82);
+  border-top: 1px solid var(--gold-hairline);
+  color: #F4EFE4;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  z-index: 3;
+}
+
+.status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #DEB98A;
+}
+
+.status-dot.live {
+  background: #77C496;
+}
+
+.status-dot.lost {
+  background: #D96955;
+}
+
+.pip-status-text {
+  font-size: 11px;
+  line-height: 14px;
+  font-weight: 500;
+  flex: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pip-mini-toggle {
+  border: 1px solid rgba(222, 185, 138, 0.28);
+  background: rgba(255, 255, 255, 0.08);
+  color: #F4EFE4;
+  border-radius: 4px;
+  padding: 2px 7px;
+  font-size: 10px;
+  cursor: pointer;
+}
+
+/* =========================================================================
+   Transient Action Toast & Bottom-Right Showcase Button
+   ========================================================================= */
+.stage-toast {
+  position: absolute;
+  top: 70px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 6px 16px;
+  border-radius: 6px;
+  background: rgba(21, 35, 30, 0.88);
+  border: 1px solid var(--gold-soft);
+  box-shadow: var(--hud-shadow);
+  backdrop-filter: blur(10px);
+  color: var(--text-main);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  z-index: 13;
+  pointer-events: none;
+}
+
+.inspect-bar {
+  position: absolute;
+  right: 24px;
+  bottom: 24px;
+  z-index: 14;
+  display: flex;
+  align-items: center;
+}
+
+.inspect-bar .polaroid-btn {
+  height: 46px;
+  padding: 0 24px;
+  font-size: 14px;
+  border-radius: 8px;
+  box-shadow: var(--hud-shadow);
+}
+
+/* =========================================================================
+   Manual AR Photo Confirm Bar & 雅集留影笺 Modal
+   ========================================================================= */
+.ar-confirm-bar {
+  position: absolute;
+  left: 50%;
+  bottom: 26px;
+  transform: translateX(-50%);
+  z-index: 25;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+
+.ar-confirm-tip {
+  padding: 6px 16px;
+  border-radius: 6px;
+  background: rgba(17, 29, 25, 0.88);
+  border: 1px solid var(--gold-soft);
+  color: #F4EFE4;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.ar-confirm-actions {
+  display: flex;
+  gap: 10px;
+}
+
+.polaroid-modal {
+  position: absolute;
+  inset: 0;
+  z-index: 30;
+  background: rgba(10, 18, 15, 0.76);
+  backdrop-filter: blur(6px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  overflow-y: auto;
+}
+
+.polaroid-stage-layout {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 26px;
+  max-width: 860px;
+  width: 100%;
+  animation: polaroidPop 380ms var(--ease-enter) forwards;
+}
+
+.polaroid-card-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+}
+
+.support-plaque {
+  width: 288px;
+  padding: 20px 18px 18px;
+  border-radius: 10px;
+  background: rgba(21, 35, 30, 0.94);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  text-align: center;
+}
+
+.support-head {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+.support-title {
+  font-family: var(--font-serif);
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: 1.2px;
+  color: var(--text-main);
+}
+
+.support-desc {
+  font-size: 12px;
+  line-height: 19px;
+  color: var(--text-sub);
+}
+
+.github-star-btn {
+  width: 100%;
+  height: 42px;
+  border-radius: 8px;
+  border: 1px solid rgba(222, 185, 138, 0.52);
+  background: linear-gradient(135deg, #2C463B 0%, #1C3129 100%);
+  color: #FAF3E6;
+  font-family: var(--font-serif);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.8px;
+  text-decoration: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  transition: transform 140ms var(--ease-enter), border-color 160ms ease, background 160ms ease;
+}
+
+.github-star-btn:hover {
+  border-color: #DEB98A;
+  background: linear-gradient(135deg, #355447 0%, #223B31 100%);
+  transform: translateY(-1px);
+}
+
+.support-qr-box {
+  width: 100%;
+  padding: 12px 12px 10px;
+  border-radius: 8px;
+  background: rgba(242, 235, 220, 0.96);
+  border: 1px solid rgba(184, 167, 122, 0.65);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.support-qr-img {
+  width: 168px;
+  height: auto;
+  border-radius: 6px;
+  display: block;
+}
+
+.support-qr-caption {
+  font-family: var(--font-serif);
+  font-size: 11px;
+  letter-spacing: 0.8px;
+  color: #4A4338;
+  font-weight: 600;
+}
+
+@keyframes polaroidPop {
+  0% {
+    opacity: 0;
+    transform: translateY(10px) scale(0.97);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.polaroid-img {
+  max-height: min(70vh, 580px);
+  max-width: min(86vw, 440px);
+  border-radius: 6px;
+  box-shadow: 0 12px 32px rgba(8, 12, 10, 0.34);
+}
+
+.polaroid-actions {
+  display: flex;
+  gap: 10px;
+}
+
+.polaroid-btn {
+  height: 44px;
+  padding: 0 20px;
+  border-radius: 8px;
+  border: 1px solid var(--gold-line);
+  background: rgba(21, 35, 30, 0.92);
+  color: #F4EFE4;
+  font-family: var(--font-serif);
+  font-size: 13px;
+  letter-spacing: 0.8px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.polaroid-btn.primary {
+  border-color: rgba(222, 185, 138, 0.45);
+  background: var(--accent);
+  color: var(--btn-text-on-accent);
+}
+
+/* =========================================================================
+   Responsive Breakpoints (1024x768 & 390x844)
+   ========================================================================= */
+@media (max-width: 1199px) and (min-width: 760px) {
+  .step-bar {
+    min-width: 420px;
+    gap: 10px;
+  }
+  .action-dock {
+    width: 236px;
+    max-height: calc(100vh - 96px);
+    padding: 12px 10px;
+    gap: 8px;
+  }
+  .dock-tile {
+    min-height: 56px;
+    padding: 5px 4px;
+  }
+  .pip-card {
+    width: 288px;
+    height: 174px;
+    bottom: 14px;
+  }
+}
+
+@media (max-width: 759px) {
+  .scene-header {
+    left: 14px;
+    top: 12px;
+    max-width: 160px;
+  }
+  .scene-title {
+    font-size: 20px;
+    line-height: 24px;
+  }
+  .scene-en {
+    display: none;
+  }
+  .step-bar {
+    top: 56px;
+    left: 12px;
+    transform: none;
+    min-width: auto;
+    height: 34px;
+    padding: 0 10px;
+    gap: 6px;
+  }
+  .step-pill {
+    height: 34px;
+    padding: 0 4px;
+  }
+  .step-label {
+    font-size: 11px;
+  }
+  .step-sep {
+    width: 8px;
+  }
+  .pip-card {
+    left: 50%;
+    bottom: 12px;
+    transform: translateX(-50%);
+    width: min(88vw, 240px);
+    height: 142px;
+  }
+  .action-dock {
+    top: 98px;
+    right: 10px;
+    width: 58px;
+    max-height: 50vh;
+    padding: 6px 4px;
+    align-items: center;
+    gap: 6px;
+  }
+  .dock-head,
+  .submode-bar,
+  .metrics-grid,
+  .dock-tile-label,
+  .arrange-tools-row,
+  #btn-photo-label {
+    display: none;
+  }
+  .dock-grid {
+    grid-template-columns: 1fr;
+    gap: 6px;
+    width: 100%;
+  }
+  .dock-tile {
+    min-height: 38px;
+    padding: 4px;
+  }
+  .photo-trigger-btn {
+    width: 44px;
+    height: 36px;
+    padding: 0;
+  }
+  .inspect-bar {
+    right: 12px;
+    bottom: 12px;
+  }
+  .inspect-bar .polaroid-btn {
+    height: 38px;
+    padding: 0 14px;
+    font-size: 12px;
+  }
+  .polaroid-stage-layout {
+    flex-direction: column;
+    gap: 14px;
+  }
+  .support-plaque {
+    width: min(88vw, 310px);
+    padding: 14px;
+  }
+  .support-qr-img {
+    width: 132px;
+  }
+}
