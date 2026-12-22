@@ -58,60 +58,54 @@ body {
 }
 
 /* =========================================================================
-   Antique Gallery Backdrop (Pine-Celadon, Distant Mountains, Skylight, Desk)
+   Immersive Song-Dynasty Moon-Window Pavilion & Courtyard Atelier Backdrop
    ========================================================================= */
 .scene-backdrop {
   position: absolute;
   inset: 0;
-  background: var(--bg-gradient);
+  background: radial-gradient(ellipse 90% 82% at 50% 40%, #1F312B 0%, #14211D 56%, #0D1513 100%);
   z-index: 0;
   overflow: hidden;
 }
 
-/* Central warm radial glow behind the vessel (#6E8068 up to 34%) */
-.backdrop-center-glow {
+.backdrop-ambient-room {
   position: absolute;
   inset: 0;
-  background: radial-gradient(
-    ellipse 46% 48% at 50% 38%,
-    rgba(110, 128, 104, 0.34) 0%,
-    rgba(110, 128, 104, 0.14) 45%,
-    rgba(24, 45, 39, 0) 74%
-  );
+  background:
+    radial-gradient(circle at 50% 40%, rgba(226, 204, 162, 0.14) 0%, rgba(28, 44, 38, 0) 56%),
+    linear-gradient(90deg, rgba(10, 15, 13, 0.56) 0%, rgba(10, 15, 13, 0) 24%, rgba(10, 15, 13, 0) 76%, rgba(10, 15, 13, 0.56) 100%);
   pointer-events: none;
 }
 
-/* Minimalist Song-style distant mountain contours (14-30% height, <=1px blur) */
-.backdrop-mountains {
+.backdrop-moongate {
   position: absolute;
-  top: 6%;
-  left: 0;
+  inset: 0;
   width: 100%;
-  height: 36%;
-  filter: blur(0.8px);
+  height: 100%;
   pointer-events: none;
 }
 
-/* Subtle diagonal window light shafts from upper-right to center stage only */
+/* Soft afternoon diagonal sunbeams pouring from the Moon Window onto the ceramic bench */
 .backdrop-light-ray {
   position: absolute;
   inset: 0;
   background:
-    linear-gradient(128deg, rgba(229, 212, 174, 0) 26%, rgba(229, 212, 174, 0.065) 36%, rgba(229, 212, 174, 0) 44%),
-    linear-gradient(128deg, rgba(229, 212, 174, 0) 48%, rgba(229, 212, 174, 0.05) 55%, rgba(229, 212, 174, 0) 63%);
-  mask-image: radial-gradient(ellipse 52% 58% at 50% 42%, #000 35%, transparent 80%);
-  -webkit-mask-image: radial-gradient(ellipse 52% 58% at 50% 42%, #000 35%, transparent 80%);
+    linear-gradient(126deg, rgba(238, 220, 180, 0) 24%, rgba(238, 220, 180, 0.085) 36%, rgba(238, 220, 180, 0) 48%),
+    linear-gradient(126deg, rgba(238, 220, 180, 0) 49%, rgba(238, 220, 180, 0.06) 57%, rgba(238, 220, 180, 0) 66%);
+  mask-image: radial-gradient(ellipse 54% 62% at 50% 44%, #000 32%, transparent 82%);
+  -webkit-mask-image: radial-gradient(ellipse 54% 62% at 50% 44%, #000 32%, transparent 82%);
   pointer-events: none;
 }
 
-/* Warm dark-wood exhibition desk horizon (bottom 76-100%) */
+/* Warm aged-walnut studio desk & lower room grounding (bottom 28%) */
 .backdrop-desk-horizon {
   position: absolute;
   left: 0;
   right: 0;
   bottom: 0;
-  height: 24%;
-  background: linear-gradient(180deg, rgba(48, 39, 31, 0) 0%, rgba(48, 39, 31, 0.72) 28%, #211D19 100%);
+  height: 30%;
+  background:
+    linear-gradient(180deg, rgba(32, 24, 18, 0) 0%, rgba(38, 28, 21, 0.65) 34%, rgba(24, 18, 14, 0.94) 100%);
   pointer-events: none;
 }
 

@@ -83,6 +83,17 @@ class CraftGestureStudioApp {
     this.mountPotteryScene();
     this.handleResize();
     window.addEventListener('resize', () => this.handleResize());
+    window.addEventListener(
+      'wheel',
+      (e) => {
+        if (this.flowPhase === 'preview') {
+          e.preventDefault();
+          const factor = e.deltaY < 0 ? 1.07 : 0.93;
+          this.activeScene?.adjustPhotoScale(factor);
+        }
+      },
+      { passive: false },
+    );
 
     this.lastTime = performance.now();
     this.loop(this.lastTime);
@@ -361,13 +372,19 @@ class CraftGestureStudioApp {
 
     this.activeScene?.update(dt, sceneFrame, elapsed);
 
-    if (this.flowPhase === 'preview') {
-      const palmLocked = Boolean(this.activeScene?.isPhotoPalmLocked());
-      this.arConfirmTip.textContent = palmLocked
-        ? '🖐 器花已吸附托在掌心 · 另一只手或点击「确认留影」定格'
-        : this.tracker.isCameraActive()
-          ? '🖐 摊开手掌伸入镜头，器花会自动吸附托在掌心'
-          : '拖动画面可调整器花位置，满意后点击「确认留影」';
+    if (this.flowPhase === 'preview' && this.activeScene) {
+      const ps = this.activeScene.getPhotoStatus();
+      if (ps.state === 'zoom') {
+        this.arConfirmTip.textContent = `👐 双手捏合缩放中（${ps.scalePct}%）· 满意后点击「确认留影」`;
+      } else if (ps.state === 'rotate') {
+        this.arConfirmTip.textContent = '🤏 捏住调整方向中 · 松手定格朝向，点击「确认留影」';
+      } else if (ps.state === 'palm') {
+        this.arConfirmTip.textContent = '🖐 已吸附掌心 · 单手捏住调方向 / 双手捏住缩放 / 点击「确认留影」';
+      } else {
+        this.arConfirmTip.textContent = this.tracker.isCameraActive()
+          ? '🖐 摊开手掌托起器花 · 单手捏住调方向 · 双手捏住可放大缩小'
+          : '按住拖动可调整器花方向 · 滚轮可缩放大小 · 点击「确认留影」';
+      }
     }
 
     const accent = this.getAccentColor();

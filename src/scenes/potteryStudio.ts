@@ -71,6 +71,9 @@ export class PotteryStudioScene implements InteractiveScene {
 
   private wheelGroup!: THREE.Group;
   private wheelBaseGroup!: THREE.Group;
+  private studioEnvGroup!: THREE.Group;
+  private dustPoints: THREE.Points | null = null;
+  private dustBasePositions: Float32Array | null = null;
   private contactOverlayGroup!: THREE.Group;
   private contactBeadMeshes: THREE.Mesh[] = [];
   private palmShadowMesh!: THREE.Mesh;
@@ -141,6 +144,13 @@ export class PotteryStudioScene implements InteractiveScene {
   private photoPalmLocked = false;
   private photoLastPalmWorld: THREE.Vector3 | null = null;
   private photoTargetScale = 0.78;
+  private photoScaleManual = false;
+  private photoManualRotated = false;
+  private photoRotDragPos: Vec2 | null = null;
+  private photoRotHandKey: string | null = null;
+  private photoZoomStartDist: number | null = null;
+  private photoZoomStartScale = 0.78;
+  private photoInteractionState: 'idle' | 'palm' | 'rotate' | 'zoom' = 'idle';
   private videoAspectRatio: number | null = null;
   private currentGestureBadge = '🤏 捏合吸附瓶壁拉坯 · ☝️ 伸食指碰触陶身上釉';
   private flashText = '';
@@ -176,6 +186,19 @@ export class PotteryStudioScene implements InteractiveScene {
 
   public isPhotoPalmLocked(): boolean {
     return this.stageMode === 'photo' && this.photoPalmLocked;
+  }
+
+  public getPhotoStatus(): { state: 'idle' | 'palm' | 'rotate' | 'zoom'; scalePct: number } {
+    return {
+      state: this.photoInteractionState,
+      scalePct: Math.round((this.photoTargetScale / 0.78) * 100),
+    };
+  }
+
+  public adjustPhotoScale(deltaFactor: number): void {
+    if (this.stageMode !== 'photo') return;
+    this.photoScaleManual = true;
+    this.photoTargetScale = Math.max(0.38, Math.min(1.85, this.photoTargetScale * deltaFactor));
   }
 
   public setVideoAspectRatio(aspect: number | null): void {
@@ -349,6 +372,9 @@ export class PotteryStudioScene implements InteractiveScene {
 
     this.scene.add(this.wheelGroup);
 
+    // Immersive 3D Studio Environment: grounded aged walnut bench + slow sunlit dust motes (hidden in AR photo mode!)
+    this.buildStudioEnvironment();
+
     // Non-rotating 3D tactile contact beads ONLY (no ring!)
     this.contactOverlayGroup = new THREE.Group();
     this.contactOverlayGroup.position.set(0, VESSEL_BASE_Y, 0);
@@ -368,6 +394,98 @@ export class PotteryStudioScene implements InteractiveScene {
       this.contactBeadMeshes.push(bead);
     }
     this.scene.add(this.contactOverlayGroup);
+  }
+
+  private buildStudioEnvironment(): void {
+    this.studioEnvGroup = new THREE.Group();
+
+    // 1. Subtle procedural wood-grain CanvasTexture for the artisan walnut bench top
+    const woodCanvas = document.createElement('canvas');
+    woodCanvas.width = 512;
+    woodCanvas.height = 512;
+    const wctx = woodCanvas.getContext('2d')!;
+    const bgGrad = wctx.createRadialGradient(256, 256, 24, 256, 256, 256);
+    bgGrad.addColorStop(0, '#3C2D22');
+    bgGrad.addColorStop(0.55, '#2A2018');
+    bgGrad.addColorStop(1, '#14110E');
+    wctx.fillStyle = bgGrad;
+    wctx.fillRect(0, 0, 512, 512);
+
+    // Soft fine horizontal timber grain lines
+    for (let i = 0; i < 90; i++) {
+      const y = (i / 90) * 512;
+      wctx.strokeStyle = i % 3 === 0 ? 'rgba(180, 146, 102, 0.05)' : 'rgba(14, 10, 7, 0.14)';
+      wctx.lineWidth = 1 + (i % 2);
+      wctx.beginPath();
+      wctx.moveTo(0, y);
+      wctx.bezierCurveTo(170, y + Math.sin(i) * 4, 340, y - Math.cos(i) * 4, 512, y);
+      wctx.stroke();
+    }
+    const woodTex = new THREE.CanvasTexture(woodCanvas);
+
+    // Alpha fade mask so table edges melt seamlessly into the dark room atmosphere
+    const maskCanvas = document.createElement('canvas');
+    maskCanvas.width = 256;
+    maskCanvas.height = 256;
+    const mctx = maskCanvas.getContext('2d')!;
+    const mgrad = mctx.createRadialGradient(128, 128, 22, 128, 128, 124);
+    mgrad.addColorStop(0, 'rgba(255,255,255,0.92)');
+    mgrad.addColorStop(0.6, 'rgba(255,255,255,0.52)');
+    mgrad.addColorStop(1, 'rgba(255,255,255,0)');
+    mctx.fillStyle = mgrad;
+    mctx.fillRect(0, 0, 256, 256);
+    const alphaTex = new THREE.CanvasTexture(maskCanvas);
+
+    const benchMesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(14, 9.5),
+      new THREE.MeshStandardMaterial({
+        map: woodTex,
+        alphaMap: alphaTex,
+        transparent: true,
+        roughness: 0.72,
+        metalness: 0.04,
+      }),
+    );
+    benchMesh.rotation.x = -Math.PI / 2;
+    benchMesh.position.set(0, -1.02, -0.3);
+    this.studioEnvGroup.add(benchMesh);
+
+    // 2. Softly drifting golden skylight dust motes (38 particles floating lazily behind the ceramic)
+    const moteCount = 38;
+    const positions = new Float32Array(moteCount * 3);
+    for (let i = 0; i < moteCount; i++) {
+      positions[i * 3] = (Math.random() - 0.5) * 8.4;
+      positions[i * 3 + 1] = -0.3 + Math.random() * 5.0;
+      positions[i * 3 + 2] = -3.8 + Math.random() * 3.0;
+    }
+    this.dustBasePositions = new Float32Array(positions);
+
+    const dotCanvas = document.createElement('canvas');
+    dotCanvas.width = 32;
+    dotCanvas.height = 32;
+    const dctx = dotCanvas.getContext('2d')!;
+    const dgrad = dctx.createRadialGradient(16, 16, 1, 16, 16, 15);
+    dgrad.addColorStop(0, 'rgba(248, 232, 196, 0.95)');
+    dgrad.addColorStop(0.45, 'rgba(232, 206, 154, 0.42)');
+    dgrad.addColorStop(1, 'rgba(232, 206, 154, 0)');
+    dctx.fillStyle = dgrad;
+    dctx.fillRect(0, 0, 32, 32);
+    const dotTex = new THREE.CanvasTexture(dotCanvas);
+
+    const dustGeo = new THREE.BufferGeometry();
+    dustGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    const dustMat = new THREE.PointsMaterial({
+      map: dotTex,
+      size: 0.14,
+      transparent: true,
+      opacity: 0.42,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    this.dustPoints = new THREE.Points(dustGeo, dustMat);
+    this.studioEnvGroup.add(this.dustPoints);
+
+    this.scene.add(this.studioEnvGroup);
   }
 
   private applyRawClayBlank(): void {
@@ -855,11 +973,18 @@ export class PotteryStudioScene implements InteractiveScene {
 
     this.wheelBaseGroup.visible = mode === 'create';
     this.contactOverlayGroup.visible = mode === 'create';
+    this.studioEnvGroup.visible = mode !== 'photo';
     this.arrangementGroup.visible = mode !== 'create';
     this.palmShadowMesh.visible = false;
     this.photoPalmLocked = false;
+    this.photoRotDragPos = null;
+    this.photoRotHandKey = null;
+    this.photoZoomStartDist = null;
+    this.photoInteractionState = 'idle';
     if (mode !== 'photo') {
       this.photoLastPalmWorld = null;
+      this.photoScaleManual = false;
+      this.photoManualRotated = false;
       this.wheelGroup.rotation.z = 0;
     }
 
@@ -970,6 +1095,23 @@ export class PotteryStudioScene implements InteractiveScene {
     this.camera.position.lerp(this.camTargetPos, camLerp);
     this.camCurrentLook.lerp(this.camTargetLook, camLerp);
     this.camera.lookAt(this.camCurrentLook);
+
+    // Gentle floating skylight dust motes in studio atmosphere
+    if (this.dustPoints && this.dustBasePositions && this.studioEnvGroup.visible) {
+      const posAttr = this.dustPoints.geometry.attributes.position as THREE.BufferAttribute;
+      for (let i = 0; i < posAttr.count; i++) {
+        const bx = this.dustBasePositions[i * 3];
+        const by = this.dustBasePositions[i * 3 + 1];
+        const bz = this.dustBasePositions[i * 3 + 2];
+        posAttr.setXYZ(
+          i,
+          bx + Math.sin(elapsed * 0.28 + i * 1.7) * 0.16,
+          by + Math.cos(elapsed * 0.22 + i * 1.3) * 0.14,
+          bz,
+        );
+      }
+      posAttr.needsUpdate = true;
+    }
 
     // Update smooth release-to-mouth glide (200ms cubic ease-out) + single damped settle sway (~650ms)
     for (const stem of this.placedStems) {
@@ -1466,25 +1608,72 @@ export class PotteryStudioScene implements InteractiveScene {
   }
 
   /**
-   * AR Photo Mode with real-time Palm Snapping:
-   * - Detects an open/cradling palm in camera mode (never jumps onto the other hand pinching a button!)
-   * - Unprojects the exact palm screen coordinate (object-fit: cover compensated) onto z=0
-   * - Seats the ceramic bottom foot directly ON TOP of the palm with a soft grounded contact shadow,
-   *   palm-distance adaptive scale, and gentle natural wrist-tilt following!
+   * AR Photo Mode with Palm Snapping + Single-Hand Pinch Rotate + Two-Hand Pinch Zoom:
+   * - Two hands pinching: smoothly scales ceramic up/down (0.38x..1.85x) by spreading/bringing hands together
+   * - One hand pinching (or mouse drag): rotates yaw & pitch in 360° and holds the chosen orientation steady
+   * - Open/cradling palm: seats ceramic bottom foot directly ON TOP of palm with soft contact shadow
+   *   (can even cradle on left palm while right hand pinches to rotate!)
    */
   private updatePhotoMode(dt: number, frame: HandFrame, elapsed: number): void {
     const k = Math.min(1, dt * 11);
+    const pinchingHands = frame.hands.filter((h) => h.isPinching);
 
-    // Pick the best cradling palm (prefer real open/non-pinching hand so the other hand can pinch 「确认留影」 freely!)
+    // 1. Two-Hand Pinch-to-Zoom (双手捏住放大/缩小)
+    if (pinchingHands.length >= 2) {
+      const p0 = pinchingHands[0].pinchPoint;
+      const p1 = pinchingHands[1].pinchPoint;
+      const dist = Math.hypot(p1.x - p0.x, p1.y - p0.y);
+
+      if (this.photoZoomStartDist === null) {
+        this.photoZoomStartDist = Math.max(0.05, dist);
+        this.photoZoomStartScale = this.photoTargetScale;
+      } else {
+        const ratio = dist / this.photoZoomStartDist;
+        this.photoTargetScale = Math.max(0.38, Math.min(1.85, this.photoZoomStartScale * ratio));
+        this.photoScaleManual = true;
+      }
+
+      this.photoRotDragPos = null;
+      this.photoRotHandKey = null;
+      this.photoInteractionState = 'zoom';
+    } else {
+      this.photoZoomStartDist = null;
+
+      // 2. Single-Hand Pinch-to-Rotate Direction (单手捏住 / 鼠标拖动调整朝向)
+      if (pinchingHands.length === 1) {
+        const h = pinchingHands[0];
+        const hKey = `${h.handedness}-${h.id}`;
+        const pt = h.pinchPoint;
+        if (this.photoRotDragPos && this.photoRotHandKey === hKey) {
+          const dx = pt.x - this.photoRotDragPos.x;
+          const dy = pt.y - this.photoRotDragPos.y;
+          this.inspectYaw += dx * 5.2;
+          this.inspectPitch = Math.max(-1.05, Math.min(1.05, this.inspectPitch + dy * 3.8));
+          if (Math.hypot(dx, dy) > 0.002) {
+            this.photoManualRotated = true;
+          }
+        }
+        this.photoRotDragPos = { ...pt };
+        this.photoRotHandKey = hKey;
+        this.photoInteractionState = 'rotate';
+      } else {
+        this.photoRotDragPos = null;
+        this.photoRotHandKey = null;
+        this.photoInteractionState = 'idle';
+      }
+    }
+
+    // 3. Open-Palm Cradling Anchor (supports cradling on one palm even while the other hand rotates!)
     const realHands = !frame.isVirtualMode ? frame.hands : [];
     const palmHand =
-      realHands.find((h) => h.isOpenPalm) ??
-      realHands.find((h) => !h.isPinching && h.landmarks.length >= 21) ??
-      (realHands.length === 1 && realHands[0].landmarks.length >= 21 ? realHands[0] : null);
+      pinchingHands.length < 2
+        ? realHands.find((h) => h.isOpenPalm) ??
+          realHands.find((h) => !h.isPinching && h.landmarks.length >= 21) ??
+          null
+        : null;
 
     if (palmHand && palmHand.landmarks.length >= 21) {
       const lms = palmHand.landmarks;
-      // Cradle anchor right on top of the palm cup (slightly above palm center so vase foot rests ON skin)
       const rawCup: Vec2 = {
         x: lms[0].x * 0.22 + lms[5].x * 0.25 + lms[9].x * 0.30 + lms[17].x * 0.23,
         y: lms[0].y * 0.20 + lms[5].y * 0.26 + lms[9].y * 0.32 + lms[17].y * 0.22 - 0.018,
@@ -1493,12 +1682,13 @@ export class PotteryStudioScene implements InteractiveScene {
       const hit = this.screenToVesselPlane(screenCup.x, screenCup.y);
 
       if (hit) {
-        // Scale ceramic organically with palm apparent size in camera
-        const palmSpan = Math.hypot(lms[9].x - lms[0].x, lms[9].y - lms[0].y);
-        const desiredScale = Math.max(0.50, Math.min(0.95, palmSpan * 3.85));
-        this.photoTargetScale += (desiredScale - this.photoTargetScale) * Math.min(1, dt * 7);
+        // Respect user's two-hand manual zoom if set; otherwise adapt subtly to palm distance
+        if (!this.photoScaleManual) {
+          const palmSpan = Math.hypot(lms[9].x - lms[0].x, lms[9].y - lms[0].y);
+          const desiredScale = Math.max(0.50, Math.min(0.95, palmSpan * 3.85));
+          this.photoTargetScale += (desiredScale - this.photoTargetScale) * Math.min(1, dt * 7);
+        }
 
-        // Seat exact bottom of ceramic foot (yLocal = 0) right onto palm world coordinate!
         const footLift = VESSEL_HEIGHT * 0.5 * this.photoTargetScale;
         const targetX = hit.wx;
         const targetY = hit.wy + footLift;
@@ -1516,47 +1706,46 @@ export class PotteryStudioScene implements InteractiveScene {
           this.wheelGroup.scale.x + (this.photoTargetScale - this.wheelGroup.scale.x) * k,
         );
 
-        // Gentle wrist roll follow + subtle upright posture so vase feels truly cradled in hand
         const wristRoll = Math.max(-0.22, Math.min(0.22, -palmHand.tiltAngle * 0.22));
         this.wheelGroup.rotation.z += (wristRoll - this.wheelGroup.rotation.z) * Math.min(1, dt * 7);
-        this.wheelGroup.rotation.x += (0.14 - this.wheelGroup.rotation.x) * Math.min(1, dt * 6);
-        this.wheelGroup.rotation.y = this.inspectYaw + elapsed * 0.22;
+        this.wheelGroup.rotation.x += (this.inspectPitch - this.wheelGroup.rotation.x) * Math.min(1, dt * 10);
+        this.wheelGroup.rotation.y = this.photoManualRotated
+          ? this.inspectYaw
+          : this.inspectYaw + elapsed * 0.18;
 
-        // Scale & display subtle grounded palm contact shadow under ceramic base
         const baseR = Math.max(0.45, this.radii[0]);
         this.palmShadowMesh.visible = true;
         this.palmShadowMesh.scale.setScalar(baseR * 1.45);
         this.photoPalmLocked = true;
+        if (this.photoInteractionState === 'idle') {
+          this.photoInteractionState = 'palm';
+        }
         return;
       }
     }
 
-    // No palm currently visible -> hold last cradled position calmly (or center-stage in mouse mode; mouse drag repositions)
+    // No open palm currently cradling -> hold last position calmly & apply current scale + chosen direction!
     this.photoPalmLocked = false;
     this.palmShadowMesh.visible = false;
 
-    const virtualHand = frame.isVirtualMode ? frame.hands[0] : null;
-    if (virtualHand && virtualHand.isPinching) {
-      const hit = this.screenToVesselPlane(virtualHand.pinchPoint.x, virtualHand.pinchPoint.y);
-      if (hit) {
-        const footLift = VESSEL_HEIGHT * 0.5 * 0.86;
-        this.photoLastPalmWorld = new THREE.Vector3(hit.wx, hit.wy + footLift, 0);
-      }
-    }
-
     const fallbackX = this.photoLastPalmWorld?.x ?? 0;
-    const fallbackY = this.photoLastPalmWorld?.y ?? VESSEL_CENTER_Y;
-    const fallbackScale = this.photoLastPalmWorld ? this.photoTargetScale : 0.88;
+    // Keep foot anchored cleanly when scaling after cradling on palm, else center-stage
+    const fallbackY = this.photoLastPalmWorld
+      ? this.photoLastPalmWorld.y
+      : VESSEL_CENTER_Y;
+    const targetScale = this.photoScaleManual || this.photoLastPalmWorld ? this.photoTargetScale : 0.88;
 
     this.wheelGroup.scale.setScalar(
-      this.wheelGroup.scale.x + (fallbackScale - this.wheelGroup.scale.x) * Math.min(1, dt * 6),
+      this.wheelGroup.scale.x + (targetScale - this.wheelGroup.scale.x) * k,
     );
-    this.wheelGroup.position.x += (fallbackX - this.wheelGroup.position.x) * Math.min(1, dt * 6);
-    this.wheelGroup.position.y += (fallbackY - this.wheelGroup.position.y) * Math.min(1, dt * 6);
-    this.wheelGroup.position.z += (0 - this.wheelGroup.position.z) * Math.min(1, dt * 6);
-    this.wheelGroup.rotation.z += (0 - this.wheelGroup.rotation.z) * Math.min(1, dt * 6);
-    this.wheelGroup.rotation.y = this.inspectYaw + elapsed * 0.3;
-    this.wheelGroup.rotation.x = Math.max(-0.32, Math.min(0.32, this.inspectPitch));
+    this.wheelGroup.position.x += (fallbackX - this.wheelGroup.position.x) * Math.min(1, dt * 7);
+    this.wheelGroup.position.y += (fallbackY - this.wheelGroup.position.y) * Math.min(1, dt * 7);
+    this.wheelGroup.position.z += (0 - this.wheelGroup.position.z) * Math.min(1, dt * 7);
+    this.wheelGroup.rotation.z += (0 - this.wheelGroup.rotation.z) * Math.min(1, dt * 7);
+    this.wheelGroup.rotation.x += (this.inspectPitch - this.wheelGroup.rotation.x) * Math.min(1, dt * 10);
+    this.wheelGroup.rotation.y = this.photoManualRotated
+      ? this.inspectYaw
+      : this.inspectYaw + elapsed * 0.22;
   }
 
   public getHudState(): SceneHudState {

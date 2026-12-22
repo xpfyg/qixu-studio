@@ -51,33 +51,43 @@ export function capturePolaroidDataUrl(
   if (video && video.readyState >= 2 && video.videoWidth > 0) {
     drawBeautifiedVideoFrame(ctx, video, pad, photoW, photoH, beautyPreset);
   } else {
-    // Deep pine-celadon Song gallery fallback matching the live studio backdrop
-    const bgGrad = ctx.createLinearGradient(pad, pad, pad + photoW, pad + photoH);
-    bgGrad.addColorStop(0, '#182D27');
-    bgGrad.addColorStop(0.54, '#263A31');
-    bgGrad.addColorStop(1, '#465342');
-    ctx.fillStyle = bgGrad;
-    ctx.fillRect(pad, pad, photoW, photoH);
-
-    const halo = ctx.createRadialGradient(
+    // Song-dynasty Moon-Window courtyard fallback matching the live immersive atelier backdrop
+    const bgGrad = ctx.createRadialGradient(
       pad + photoW * 0.5,
       pad + photoH * 0.42,
       photoW * 0.04,
       pad + photoW * 0.5,
       pad + photoH * 0.44,
-      photoW * 0.54,
+      photoW * 0.76,
     );
-    halo.addColorStop(0, 'rgba(110, 128, 104, 0.34)');
-    halo.addColorStop(1, 'rgba(24, 45, 39, 0)');
-    ctx.fillStyle = halo;
+    bgGrad.addColorStop(0, '#22352E');
+    bgGrad.addColorStop(0.56, '#15221E');
+    bgGrad.addColorStop(1, '#0D1513');
+    ctx.fillStyle = bgGrad;
     ctx.fillRect(pad, pad, photoW, photoH);
 
-    // Subtle warm wood horizon at bottom 18%
-    const deskGrad = ctx.createLinearGradient(0, pad + photoH * 0.80, 0, pad + photoH);
-    deskGrad.addColorStop(0, 'rgba(48, 39, 31, 0)');
-    deskGrad.addColorStop(1, 'rgba(33, 29, 25, 0.88)');
+    // Subtle Moon-Gate Window circle behind the ceramic work
+    const moonR = photoW * 0.36;
+    const moonX = pad + photoW * 0.5;
+    const moonY = pad + photoH * 0.42;
+    const moonGrad = ctx.createRadialGradient(moonX, moonY - moonR * 0.12, moonR * 0.06, moonX, moonY, moonR);
+    moonGrad.addColorStop(0, 'rgba(215, 199, 165, 0.36)');
+    moonGrad.addColorStop(0.45, 'rgba(111, 132, 118, 0.28)');
+    moonGrad.addColorStop(1, 'rgba(25, 40, 35, 0.68)');
+    ctx.beginPath();
+    ctx.arc(moonX, moonY, moonR, 0, Math.PI * 2);
+    ctx.fillStyle = moonGrad;
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(222, 185, 138, 0.32)';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    // Subtle warm walnut horizon at bottom 22%
+    const deskGrad = ctx.createLinearGradient(0, pad + photoH * 0.76, 0, pad + photoH);
+    deskGrad.addColorStop(0, 'rgba(38, 28, 21, 0)');
+    deskGrad.addColorStop(1, 'rgba(24, 18, 14, 0.92)');
     ctx.fillStyle = deskGrad;
-    ctx.fillRect(pad, pad + photoH * 0.80, photoW, photoH * 0.20);
+    ctx.fillRect(pad, pad + photoH * 0.76, photoW, photoH * 0.24);
   }
 
   if (threeCanvas.width > 0 && threeCanvas.height > 0) {

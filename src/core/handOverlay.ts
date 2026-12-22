@@ -72,6 +72,8 @@ export function drawPipSkeleton(
   ctx.rect(4, 4, w - 8, h - 26);
   ctx.clip();
 
+  const activePinchCount = frame.hands.filter((h) => h.isPinching).length;
+
   for (const hand of frame.hands) {
     if (hand.landmarks.length < 21) continue;
     drawSkeletonLines(ctx, hand, w, h, accentColor, opacity);
@@ -97,6 +99,8 @@ export function drawStageReticle(
   ctx.clearRect(0, 0, w, h);
 
   if (!frame.isVirtualMode && frame.trackingLostMs > 250) return;
+
+  const activePinchCount = frame.hands.filter((h) => h.isPinching).length;
 
   for (const hand of frame.hands) {
     const handKey = `${hand.handedness}-${hand.id}`;
@@ -239,7 +243,7 @@ export function drawStageReticle(
     ctx.fill();
 
     // 3. Floating Gesture State Pill right beside the dot — opens away from vessel/dock edges!
-    const stateLabel = formatHandStatePill(hand, gestureCtx, uiSnap, snap, arrVis);
+    const stateLabel = formatHandStatePill(hand, gestureCtx, uiSnap, snap, arrVis, activePinchCount);
     const pillFont = '600 12px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif';
     ctx.font = pillFont;
     const textW = ctx.measureText(stateLabel).width;
@@ -279,6 +283,7 @@ function formatHandStatePill(
   uiSnap?: UiButtonSnap,
   snap?: HandSnapVisual,
   arrVis?: ArrangeCursorVisual | null,
+  activePinchCount = 0,
 ): string {
   const sideTag = !hand.isVirtual ? (hand.handedness === 'Left' ? '左手' : '右手') : '';
 
@@ -324,10 +329,16 @@ function formatHandStatePill(
   }
 
   if (ctx.stageMode === 'photo') {
+    if (activePinchCount >= 2 && hand.isPinching) {
+      return '👐 双手捏合 · 缩放器花大小';
+    }
+    if (hand.isPinching) {
+      return sideTag ? `🤏 ${sideTag}捏住 · 调整器花方向` : '🤏 捏住拖动 · 调整器花方向';
+    }
     if (!hand.isVirtual && hand.isOpenPalm) {
       return '🖐 掌心已托住器花 · 可随时拍照留影';
     }
-    return '📸 调整姿态 · 捏合「确认留影」';
+    return '🤏 捏住调方向 · 双手捏住可缩放';
   }
 
   if (ctx.stageMode === 'review') {
