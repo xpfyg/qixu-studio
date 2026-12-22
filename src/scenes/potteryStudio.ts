@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import type { ArrangeCursorVisual, HandSnapVisual } from '../core/handOverlay';
 import { soundEngine } from '../core/soundEngine';
 import {
@@ -52,7 +53,8 @@ const VESSEL_HEIGHT = 2.55;
 const VESSEL_BASE_Y = -0.76;
 const VESSEL_CENTER_Y = VESSEL_BASE_Y + VESSEL_HEIGHT * 0.5;
 const WALL_THICK = 0.085;
-const RAW_CLAY_COLOR = new THREE.Color(0xede0cf);
+/** Warm stoneware raw clay (#D8D0BE) — never clips to harsh white under gallery lighting */
+const RAW_CLAY_COLOR = new THREE.Color(0xd8d0be);
 
 /** 8 staggered azimuth slots so up to 8 stems spread gracefully without clumping */
 const MOUTH_SLOT_AZIMUTHS = [0.22, -0.78, 1.15, -1.68, 2.18, -2.58, 0.68, -1.24];
@@ -71,9 +73,13 @@ export class PotteryStudioScene implements InteractiveScene {
 
   private wheelGroup!: THREE.Group;
   private wheelBaseGroup!: THREE.Group;
+  private wheelHeadGroup!: THREE.Group;
   private studioEnvGroup!: THREE.Group;
-  private dustPoints: THREE.Points | null = null;
-  private dustBasePositions: Float32Array | null = null;
+  private floorPlaneMesh!: THREE.Mesh;
+  private floorShadowMesh!: THREE.Mesh;
+  private vesselContactShadow!: THREE.Mesh;
+  private envRenderTarget: THREE.WebGLRenderTarget | null = null;
+  private galleryFog = new THREE.FogExp2(0x1c2923, 0.048);
   private contactOverlayGroup!: THREE.Group;
   private contactBeadMeshes: THREE.Mesh[] = [];
   private palmShadowMesh!: THREE.Mesh;
@@ -218,12 +224,26 @@ export class PotteryStudioScene implements InteractiveScene {
     });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     this.renderer.setSize(width, height);
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.12;
+    this.renderer.toneMappingExposure = 1.0;
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     container.appendChild(this.renderer.domElement);
 
     this.scene = new THREE.Scene();
-    this.camera = new THREE.PerspectiveCamera(38, this.viewportAspect, 0.1, 60);
+    this.scene.fog = this.galleryFog;
+
+    // Neutral studio softbox PMREM environment map for soft porcelain glaze reflections
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    const roomEnv = new RoomEnvironment();
+    this.envRenderTarget = pmrem.fromScene(roomEnv, 0.04);
+    this.scene.environment = this.envRenderTarget.texture;
+    this.scene.environmentIntensity = 0.42;
+    roomEnv.dispose();
+    pmrem.dispose();
+
+    this.camera = new THREE.PerspectiveCamera(38, this.viewportAspect, 0.1, 90);
     this.syncCameraTargets(true);
 
     this.setupLights();
@@ -234,6 +254,8 @@ export class PotteryStudioScene implements InteractiveScene {
   public unmount(): void {
     soundEngine.silenceLoops();
     this.clearPreviewStem();
+    this.envRenderTarget?.dispose();
+    this.envRenderTarget = null;
     if (this.scene) {
       disposeGroupResources(this.scene);
     }
@@ -264,60 +286,258 @@ export class PotteryStudioScene implements InteractiveScene {
   }
 
   private setupLights(): void {
-    const ambient = new THREE.AmbientLight(0xf4eee3, 0.62);
+    const ambient = new THREE.AmbientLight(0xedf0ea, 0.28);
     this.scene.add(ambient);
 
-    // Main warm skylight window light (#F4E5C9, 1.15, upper-left front ~35°)
-    const key = new THREE.DirectionalLight(0xf4e5c9, 1.18);
-    key.position.set(-3.6, 5.8, 5.2);
+    // Large soft warm-white gallery key light (#F2E5CD, 1.10, upper-left front ~35°) with tight 2048² soft shadow
+    const key = new THREE.DirectionalLight(0xf2e5cd, 1.12);
+    key.position.set(-4.2, 6.6, 5.4);
+    key.castShadow = true;
+    key.shadow.mapSize.set(2048, 2048);
+    key.shadow.camera.near = 1.0;
+    key.shadow.camera.far = 22;
+    key.shadow.camera.left = -3.8;
+    key.shadow.camera.right = 3.8;
+    key.shadow.camera.top = 4.6;
+    key.shadow.camera.bottom = -3.2;
+    key.shadow.bias = -0.00015;
+    key.shadow.normalBias = 0.014;
+    key.shadow.radius = 4.5;
     this.scene.add(key);
 
-    // Cool celadon-grey fill (#C4D5C9, 0.50) illuminates obsidian dark sides without washing out cinnabar
-    const fill = new THREE.DirectionalLight(0xc4d5c9, 0.52);
-    fill.position.set(4.4, 3.0, 2.8);
+    // Cool celadon-grey fill (#B9C8BD, 0.40) from front-right to lift obsidian/dark glaze silhouettes
+    const fill = new THREE.DirectionalLight(0xb9c8bd, 0.40);
+    fill.position.set(4.6, 2.8, 3.8);
     this.scene.add(fill);
 
-    // Warm gold rim light (#DEB98A, 0.55) carves 1 soft glaze highlight from rear-right
-    const rim = new THREE.DirectionalLight(0xdeb98a, 0.56);
-    rim.position.set(3.2, 4.2, -4.6);
+    // Warm antique-gold rim (#D6BD8D, 0.44) from rear-right carving a single delicate glaze edge
+    const rim = new THREE.DirectionalLight(0xd6bd8d, 0.44);
+    rim.position.set(3.4, 4.4, -4.8);
     this.scene.add(rim);
   }
 
-  private buildWheelAndVessel(): void {
-    this.wheelBaseGroup = new THREE.Group();
-    this.wheelBaseGroup.position.set(0, -0.78, 0);
+  /** Creates a 1024px machined bluestone/blackened-iron wheel head texture with 5 fine lathe grooves & 3 flush bronze screws */
+  private createWheelHeadTexture(): THREE.CanvasTexture {
+    const size = 1024;
+    const c = document.createElement('canvas');
+    c.width = size;
+    c.height = size;
+    const ctx = c.getContext('2d')!;
+    const cx = size * 0.5;
+    const cy = size * 0.5;
+    const maxR = size * 0.5;
 
-    // Calm dark walnut pottery wheel (#4A3325, roughness 0.58, metalness 0)
-    const wheelHead = new THREE.Mesh(
-      new THREE.CylinderGeometry(1.75, 1.82, 0.24, 48),
-      new THREE.MeshStandardMaterial({ color: 0x4a3325, roughness: 0.58, metalness: 0 }),
-    );
-    wheelHead.position.y = -0.12;
-    this.wheelBaseGroup.add(wheelHead);
+    // Matte dark bluestone / blackened iron (#343B35) with subtle center sheen
+    const grad = ctx.createRadialGradient(cx, cy, 10, cx, cy, maxR);
+    grad.addColorStop(0, '#3B423C');
+    grad.addColorStop(0.65, '#343B35');
+    grad.addColorStop(1, '#2C322D');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, size, size);
 
-    // Muted antique warm-gold rim ring around wheel edge (#A88956, roughness 0.45)
-    const rimRing = new THREE.Mesh(
-      new THREE.TorusGeometry(1.76, 0.022, 12, 64),
-      new THREE.MeshStandardMaterial({ color: 0xa88956, roughness: 0.45, metalness: 0.25 }),
-    );
-    rimRing.rotation.x = Math.PI / 2;
-    rimRing.position.y = -0.01;
-    this.wheelBaseGroup.add(rimRing);
+    // 5 crisp, restrained concentric lathe-turned grooves (#586057, subtle 10% lift, NO bright gold!)
+    const grooveFracs = [0.32, 0.46, 0.60, 0.74, 0.87];
+    for (const f of grooveFracs) {
+      ctx.beginPath();
+      ctx.arc(cx, cy, maxR * f, 0, Math.PI * 2);
+      ctx.strokeStyle = 'rgba(88, 96, 87, 0.58)';
+      ctx.lineWidth = 2.2;
+      ctx.stroke();
 
-    const pinMat = new THREE.MeshStandardMaterial({ color: 0xa88956, roughness: 0.45, metalness: 0.28 });
-    for (let i = 0; i < 4; i++) {
-      const a = (i / 4) * Math.PI * 2 + 0.5;
-      const pin = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.036, 0.045, 12), pinMat);
-      pin.position.set(Math.cos(a) * 1.42, 0.01, Math.sin(a) * 1.42);
-      this.wheelBaseGroup.add(pin);
+      ctx.beginPath();
+      ctx.arc(cx, cy, maxR * f + 2.2, 0, Math.PI * 2);
+      ctx.strokeStyle = 'rgba(24, 29, 25, 0.45)';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
     }
 
-    const shaft = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.62, 0.70, 0.72, 32),
-      new THREE.MeshStandardMaterial({ color: 0x38251a, roughness: 0.65, metalness: 0 }),
+    // 3 flush dark-bronze countersunk screws near outer rim (darker than wheel head, zero protruding gold studs!)
+    for (let i = 0; i < 3; i++) {
+      const a = (i / 3) * Math.PI * 2 + 0.45;
+      const sx = cx + Math.cos(a) * maxR * 0.89;
+      const sy = cy + Math.sin(a) * maxR * 0.89;
+      ctx.beginPath();
+      ctx.arc(sx, sy, 9.5, 0, Math.PI * 2);
+      ctx.fillStyle = '#252925';
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(88, 96, 87, 0.4)';
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+      // Subtle recessed slot
+      ctx.beginPath();
+      ctx.moveTo(sx - 5.5, sy - 2);
+      ctx.lineTo(sx + 5.5, sy + 2);
+      ctx.strokeStyle = '#181B18';
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+    }
+
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = 8;
+    return tex;
+  }
+
+  /** Creates a seamless Gaussian contact shadow alpha texture (exp(-r² / 2σ²), zero hard edge!) */
+  private createGaussianShadowTexture(peakAlpha: number): THREE.CanvasTexture {
+    const size = 256;
+    const c = document.createElement('canvas');
+    c.width = size;
+    c.height = size;
+    const ctx = c.getContext('2d')!;
+    const img = ctx.createImageData(size, size);
+    const data = img.data;
+    const sigma = 0.36;
+    const twoSigmaSq = 2 * sigma * sigma;
+
+    for (let y = 0; y < size; y++) {
+      for (let x = 0; x < size; x++) {
+        const nx = (x / (size - 1)) * 2 - 1;
+        const ny = (y / (size - 1)) * 2 - 1;
+        const r2 = nx * nx + ny * ny;
+        const a = r2 >= 1 ? 0 : Math.exp(-r2 / twoSigmaSq) * (1 - r2) * peakAlpha;
+        const idx = (y * size + x) * 4;
+        data[idx] = 10;
+        data[idx + 1] = 15;
+        data[idx + 2] = 13;
+        data[idx + 3] = Math.round(Math.max(0, Math.min(255, a * 255)));
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+    return new THREE.CanvasTexture(c);
+  }
+
+  /**
+   * Museum-craft precision pottery wheel (D ≈ 1.66, outer wheel head 1.65D => R = 1.37):
+   * - Continuous multi-point chamfered LatheGeometry silhouette (no bare cylinders!)
+   * - Bluestone/blackened-iron wheel head (#343B35) + 5 concentric lathe grooves + 3 flush countersunk screws
+   * - Blackened-bronze under-shoulder (#34322C) + razor-thin muted gold seam (#806E4C)
+   * - Sculpted waisted turned-ebony pedestal (#392A20) grounded cleanly on the exhibition floor
+   */
+  private buildWheelAndVessel(): void {
+    const D = 1.66;
+    this.wheelBaseGroup = new THREE.Group();
+    this.wheelBaseGroup.position.set(0, VESSEL_BASE_Y, 0);
+
+    // 1. Rotating upper assembly (wheel head + blackened-bronze under-shoulder)
+    this.wheelHeadGroup = new THREE.Group();
+
+    const headR = (1.65 * D) * 0.5; // ~1.37
+    const headH = 0.075 * D; // ~0.125
+    const bevel = 0.012 * D; // ~0.02
+
+    // Continuous chamfered wheel head rim profile (strictly bottom-to-top so LatheGeometry normals face OUTWARD!)
+    const headSidePts = [
+      new THREE.Vector2(headR * 0.72, -headH),
+      new THREE.Vector2(headR - bevel, -headH),
+      new THREE.Vector2(headR, -(headH - bevel)),
+      new THREE.Vector2(headR, -bevel),
+      new THREE.Vector2(headR - bevel, 0),
+    ];
+    const headRimMat = new THREE.MeshStandardMaterial({
+      color: 0x343b35,
+      roughness: 0.44,
+      metalness: 0.08,
+    });
+    const headRimMesh = new THREE.Mesh(new THREE.LatheGeometry(headSidePts, 64), headRimMat);
+    headRimMesh.castShadow = true;
+    headRimMesh.receiveShadow = true;
+    this.wheelHeadGroup.add(headRimMesh);
+
+    // Machined bluestone top platter with 5 concentric lathe grooves & 3 flush screws
+    const headTopTex = this.createWheelHeadTexture();
+    const headTopMesh = new THREE.Mesh(
+      new THREE.CircleGeometry(headR - bevel, 64),
+      new THREE.MeshStandardMaterial({
+        map: headTopTex,
+        roughness: 0.42,
+        metalness: 0.08,
+      }),
     );
-    shaft.position.y = -0.58;
-    this.wheelBaseGroup.add(shaft);
+    headTopMesh.rotation.x = -Math.PI / 2;
+    headTopMesh.position.y = 0.001;
+    headTopMesh.receiveShadow = true;
+    this.wheelHeadGroup.add(headTopMesh);
+
+    // Tight Gaussian contact shadow right under the ceramic foot on the wheel head
+    const clayWheelShadow = new THREE.Mesh(
+      new THREE.PlaneGeometry(D * 1.15, D * 1.15),
+      new THREE.MeshBasicMaterial({
+        map: this.createGaussianShadowTexture(0.28),
+        transparent: true,
+        depthWrite: false,
+      }),
+    );
+    clayWheelShadow.rotation.x = -Math.PI / 2;
+    clayWheelShadow.position.y = 0.003;
+    this.wheelHeadGroup.add(clayWheelShadow);
+
+    // 2. Blackened-bronze under-shoulder & collar (1.22D diameter, 0.05D height — bottom-to-top winding!)
+    const collarR = (1.22 * D) * 0.5;
+    const collarH = 0.05 * D;
+    const collarPts = [
+      new THREE.Vector2(0.56, -headH - collarH),
+      new THREE.Vector2(collarR * 0.86, -headH - collarH),
+      new THREE.Vector2(collarR, -headH - collarH + 0.014),
+      new THREE.Vector2(collarR, -headH - 0.012),
+      new THREE.Vector2(collarR * 0.94, -headH),
+    ];
+    const collarMesh = new THREE.Mesh(
+      new THREE.LatheGeometry(collarPts, 56),
+      new THREE.MeshStandardMaterial({
+        color: 0x34322c,
+        roughness: 0.43,
+        metalness: 0.30,
+      }),
+    );
+    collarMesh.castShadow = true;
+    collarMesh.receiveShadow = true;
+    this.wheelHeadGroup.add(collarMesh);
+
+    // Razor-thin muted antique-gold seam line (0.002D, never a loud bright yellow ring!)
+    const seamLine = new THREE.Mesh(
+      new THREE.TorusGeometry(collarR * 0.97, 0.0038, 8, 64),
+      new THREE.MeshStandardMaterial({
+        color: 0x806e4c,
+        roughness: 0.46,
+        metalness: 0.35,
+      }),
+    );
+    seamLine.rotation.x = Math.PI / 2;
+    seamLine.position.y = -headH - 0.004;
+    this.wheelHeadGroup.add(seamLine);
+
+    this.wheelBaseGroup.add(this.wheelHeadGroup);
+
+    // 3. Sculpted waisted turned-ebony pedestal (bottom-to-top winding so normals face OUTWARD cleanly!)
+    const pedTopY = -headH - collarH;
+    const pedH = 0.28 * D;
+    const rTop = (0.68 * D) * 0.5;
+    const rWaist = (0.52 * D) * 0.5;
+    const rFoot = (0.88 * D) * 0.5;
+    const pedPts: THREE.Vector2[] = [
+      new THREE.Vector2(0.01, pedTopY - pedH),
+      new THREE.Vector2(rFoot * 0.98, pedTopY - pedH),
+      new THREE.Vector2(rFoot, pedTopY - pedH * 0.92),
+      new THREE.Vector2(rFoot * 0.88, pedTopY - pedH * 0.82),
+      new THREE.Vector2(rWaist * 1.08, pedTopY - pedH * 0.66),
+      new THREE.Vector2(rWaist, pedTopY - pedH * 0.48),
+      new THREE.Vector2(rWaist * 1.06, pedTopY - pedH * 0.32),
+      new THREE.Vector2(rTop * 0.96, pedTopY - pedH * 0.14),
+      new THREE.Vector2(rTop, pedTopY),
+      new THREE.Vector2(0.01, pedTopY),
+    ];
+    const pedestalMesh = new THREE.Mesh(
+      new THREE.LatheGeometry(pedPts, 56),
+      new THREE.MeshStandardMaterial({
+        color: 0x392a20,
+        roughness: 0.52,
+        metalness: 0,
+      }),
+    );
+    pedestalMesh.castShadow = true;
+    pedestalMesh.receiveShadow = true;
+    this.wheelBaseGroup.add(pedestalMesh);
     this.scene.add(this.wheelBaseGroup);
 
     // Unified sculpture group (vase + inserted flowers move and rotate as ONE!)
@@ -326,14 +546,16 @@ export class PotteryStudioScene implements InteractiveScene {
 
     this.vesselMat = new THREE.MeshPhysicalMaterial({
       vertexColors: true,
-      roughness: 0.42,
-      metalness: 0.04,
-      clearcoat: 0.35,
-      clearcoatRoughness: 0.22,
+      roughness: 0.54,
+      metalness: 0,
+      clearcoat: 0.04,
+      clearcoatRoughness: 0.24,
       side: THREE.DoubleSide,
     });
     this.vesselMesh = new THREE.Mesh(new THREE.BufferGeometry(), this.vesselMat);
     this.vesselMesh.position.y = -VESSEL_HEIGHT * 0.5;
+    this.vesselMesh.castShadow = true;
+    this.vesselMesh.receiveShadow = true;
     this.wheelGroup.add(this.vesselMesh);
 
     this.arrangementGroup = new THREE.Group();
@@ -345,24 +567,12 @@ export class PotteryStudioScene implements InteractiveScene {
     this.wheelGroup.add(this.previewHostGroup);
 
     // Soft grounded contact shadow disc right beneath ceramic foot when resting on user's palm in AR photo mode
-    const shadowCanvas = document.createElement('canvas');
-    shadowCanvas.width = 128;
-    shadowCanvas.height = 128;
-    const sctx = shadowCanvas.getContext('2d')!;
-    const sgrad = sctx.createRadialGradient(64, 64, 8, 64, 64, 60);
-    sgrad.addColorStop(0, 'rgba(12, 16, 14, 0.56)');
-    sgrad.addColorStop(0.55, 'rgba(12, 16, 14, 0.24)');
-    sgrad.addColorStop(1, 'rgba(12, 16, 14, 0)');
-    sctx.fillStyle = sgrad;
-    sctx.fillRect(0, 0, 128, 128);
-    const shadowTex = new THREE.CanvasTexture(shadowCanvas);
     this.palmShadowMesh = new THREE.Mesh(
       new THREE.PlaneGeometry(1.75, 1.75),
       new THREE.MeshBasicMaterial({
-        map: shadowTex,
+        map: this.createGaussianShadowTexture(0.46),
         transparent: true,
         depthWrite: false,
-        opacity: 0.85,
       }),
     );
     this.palmShadowMesh.rotation.x = -Math.PI / 2;
@@ -372,8 +582,8 @@ export class PotteryStudioScene implements InteractiveScene {
 
     this.scene.add(this.wheelGroup);
 
-    // Immersive 3D Studio Environment: grounded aged walnut bench + slow sunlit dust motes (hidden in AR photo mode!)
-    this.buildStudioEnvironment();
+    // Continuous museum exhibition ground plane (80x80 — edges ALWAYS outside camera frustum, seamlessly fogged into wall!)
+    this.buildStudioEnvironment(VESSEL_BASE_Y + pedTopY - pedH);
 
     // Non-rotating 3D tactile contact beads ONLY (no ring!)
     this.contactOverlayGroup = new THREE.Group();
@@ -396,94 +606,65 @@ export class PotteryStudioScene implements InteractiveScene {
     this.scene.add(this.contactOverlayGroup);
   }
 
-  private buildStudioEnvironment(): void {
+  /**
+   * Continuous museum exhibition floor (PlaneGeometry 80x80) that receives real soft shadows
+   * and fades invisibly into the #1C2923 gallery wall fog with ZERO floating board edge!
+   */
+  private buildStudioEnvironment(wheelFloorY: number): void {
     this.studioEnvGroup = new THREE.Group();
+    this.studioEnvGroup.position.y = wheelFloorY;
 
-    // 1. Subtle procedural wood-grain CanvasTexture for the artisan walnut bench top
-    const woodCanvas = document.createElement('canvas');
-    woodCanvas.width = 512;
-    woodCanvas.height = 512;
-    const wctx = woodCanvas.getContext('2d')!;
-    const bgGrad = wctx.createRadialGradient(256, 256, 24, 256, 256, 256);
-    bgGrad.addColorStop(0, '#3C2D22');
-    bgGrad.addColorStop(0.55, '#2A2018');
-    bgGrad.addColorStop(1, '#14110E');
-    wctx.fillStyle = bgGrad;
-    wctx.fillRect(0, 0, 512, 512);
+    // 1. Seamless infinite gallery floor (#212923, soft far radial dissolve so horizon melts invisibly into wall!)
+    const farFadeCanvas = document.createElement('canvas');
+    farFadeCanvas.width = 256;
+    farFadeCanvas.height = 256;
+    const fctx = farFadeCanvas.getContext('2d')!;
+    const fgrad = fctx.createRadialGradient(128, 128, 14, 128, 128, 118);
+    fgrad.addColorStop(0, 'rgba(255,255,255,0.72)');
+    fgrad.addColorStop(0.28, 'rgba(255,255,255,0.44)');
+    fgrad.addColorStop(0.62, 'rgba(255,255,255,0.12)');
+    fgrad.addColorStop(1, 'rgba(255,255,255,0)');
+    fctx.fillStyle = fgrad;
+    fctx.fillRect(0, 0, 256, 256);
+    const farFadeTex = new THREE.CanvasTexture(farFadeCanvas);
 
-    // Soft fine horizontal timber grain lines
-    for (let i = 0; i < 90; i++) {
-      const y = (i / 90) * 512;
-      wctx.strokeStyle = i % 3 === 0 ? 'rgba(180, 146, 102, 0.05)' : 'rgba(14, 10, 7, 0.14)';
-      wctx.lineWidth = 1 + (i % 2);
-      wctx.beginPath();
-      wctx.moveTo(0, y);
-      wctx.bezierCurveTo(170, y + Math.sin(i) * 4, 340, y - Math.cos(i) * 4, 512, y);
-      wctx.stroke();
-    }
-    const woodTex = new THREE.CanvasTexture(woodCanvas);
-
-    // Alpha fade mask so table edges melt seamlessly into the dark room atmosphere
-    const maskCanvas = document.createElement('canvas');
-    maskCanvas.width = 256;
-    maskCanvas.height = 256;
-    const mctx = maskCanvas.getContext('2d')!;
-    const mgrad = mctx.createRadialGradient(128, 128, 22, 128, 128, 124);
-    mgrad.addColorStop(0, 'rgba(255,255,255,0.92)');
-    mgrad.addColorStop(0.6, 'rgba(255,255,255,0.52)');
-    mgrad.addColorStop(1, 'rgba(255,255,255,0)');
-    mctx.fillStyle = mgrad;
-    mctx.fillRect(0, 0, 256, 256);
-    const alphaTex = new THREE.CanvasTexture(maskCanvas);
-
-    const benchMesh = new THREE.Mesh(
-      new THREE.PlaneGeometry(14, 9.5),
+    this.floorPlaneMesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(80, 80),
       new THREE.MeshStandardMaterial({
-        map: woodTex,
-        alphaMap: alphaTex,
+        color: 0x212923,
+        alphaMap: farFadeTex,
         transparent: true,
-        roughness: 0.72,
-        metalness: 0.04,
+        roughness: 0.88,
+        metalness: 0,
+        depthWrite: false,
       }),
     );
-    benchMesh.rotation.x = -Math.PI / 2;
-    benchMesh.position.set(0, -1.02, -0.3);
-    this.studioEnvGroup.add(benchMesh);
+    this.floorPlaneMesh.rotation.x = -Math.PI / 2;
+    this.floorPlaneMesh.receiveShadow = true;
+    this.studioEnvGroup.add(this.floorPlaneMesh);
 
-    // 2. Softly drifting golden skylight dust motes (38 particles floating lazily behind the ceramic)
-    const moteCount = 38;
-    const positions = new Float32Array(moteCount * 3);
-    for (let i = 0; i < moteCount; i++) {
-      positions[i * 3] = (Math.random() - 0.5) * 8.4;
-      positions[i * 3 + 1] = -0.3 + Math.random() * 5.0;
-      positions[i * 3 + 2] = -3.8 + Math.random() * 3.0;
-    }
-    this.dustBasePositions = new Float32Array(positions);
+    // 2. Crisp transparent ShadowMaterial layer right on top for true soft directional cast shadows
+    this.floorShadowMesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(40, 40),
+      new THREE.ShadowMaterial({ opacity: 0.24, color: 0x0b110e }),
+    );
+    this.floorShadowMesh.rotation.x = -Math.PI / 2;
+    this.floorShadowMesh.position.y = 0.002;
+    this.floorShadowMesh.receiveShadow = true;
+    this.studioEnvGroup.add(this.floorShadowMesh);
 
-    const dotCanvas = document.createElement('canvas');
-    dotCanvas.width = 32;
-    dotCanvas.height = 32;
-    const dctx = dotCanvas.getContext('2d')!;
-    const dgrad = dctx.createRadialGradient(16, 16, 1, 16, 16, 15);
-    dgrad.addColorStop(0, 'rgba(248, 232, 196, 0.95)');
-    dgrad.addColorStop(0.45, 'rgba(232, 206, 154, 0.42)');
-    dgrad.addColorStop(1, 'rgba(232, 206, 154, 0)');
-    dctx.fillStyle = dgrad;
-    dctx.fillRect(0, 0, 32, 32);
-    const dotTex = new THREE.CanvasTexture(dotCanvas);
-
-    const dustGeo = new THREE.BufferGeometry();
-    dustGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-    const dustMat = new THREE.PointsMaterial({
-      map: dotTex,
-      size: 0.14,
-      transparent: true,
-      opacity: 0.42,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
-    });
-    this.dustPoints = new THREE.Points(dustGeo, dustMat);
-    this.studioEnvGroup.add(this.dustPoints);
+    // 3. Soft Gaussian contact shadow directly beneath the ceramic / pedestal foot (peak alpha 0.16, zero visible edge!)
+    this.vesselContactShadow = new THREE.Mesh(
+      new THREE.PlaneGeometry(2.15, 2.15),
+      new THREE.MeshBasicMaterial({
+        map: this.createGaussianShadowTexture(0.18),
+        transparent: true,
+        depthWrite: false,
+      }),
+    );
+    this.vesselContactShadow.rotation.x = -Math.PI / 2;
+    this.vesselContactShadow.position.y = 0.004;
+    this.studioEnvGroup.add(this.vesselContactShadow);
 
     this.scene.add(this.studioEnvGroup);
   }
@@ -547,10 +728,11 @@ export class PotteryStudioScene implements InteractiveScene {
     this.vesselMesh.geometry = geo;
 
     const glazedRatio = this.glazedRings.reduce((a, b) => a + b, 0) / RING_COUNT;
-    // Matte raw clay (0.52) transitions to restrained Song-dynasty satin porcelain glaze (0.28, clearcoat 0.14..0.22)
-    this.vesselMat.roughness = 0.52 - glazedRatio * 0.24;
+    // Stoneware raw clay (roughness 0.54, clearcoat 0.04) -> satin Song porcelain glaze (0.27, clearcoat 0.18)
+    this.vesselMat.roughness = 0.54 - glazedRatio * 0.27;
     this.vesselMat.metalness = 0;
-    this.vesselMat.clearcoat = 0.06 + glazedRatio * 0.16;
+    this.vesselMat.clearcoat = 0.04 + glazedRatio * 0.14;
+    this.vesselMat.clearcoatRoughness = 0.24;
   }
 
   private getConstraintConfig(): StemConstraintConfig {
@@ -770,6 +952,12 @@ export class PotteryStudioScene implements InteractiveScene {
     const cfg = this.getConstraintConfig();
     for (const stem of this.placedStems) {
       const grp = buildFlowerStemGroup(stem, cfg, 1);
+      grp.traverse((obj) => {
+        if (obj instanceof THREE.Mesh) {
+          obj.castShadow = true;
+          obj.receiveShadow = true;
+        }
+      });
       this.arrangementGroup.add(grp);
       this.stemMeshes.set(stem.uid, grp);
     }
@@ -783,6 +971,12 @@ export class PotteryStudioScene implements InteractiveScene {
       disposeGroupResources(prev);
     }
     const grp = buildFlowerStemGroup(stem, this.getConstraintConfig(), 1);
+    grp.traverse((obj) => {
+      if (obj instanceof THREE.Mesh) {
+        obj.castShadow = true;
+        obj.receiveShadow = true;
+      }
+    });
     this.arrangementGroup.add(grp);
     this.stemMeshes.set(stem.uid, grp);
   }
@@ -974,6 +1168,12 @@ export class PotteryStudioScene implements InteractiveScene {
     this.wheelBaseGroup.visible = mode === 'create';
     this.contactOverlayGroup.visible = mode === 'create';
     this.studioEnvGroup.visible = mode !== 'photo';
+    this.scene.fog = mode === 'photo' ? null : this.galleryFog;
+    // Ground floor seats directly beneath the wheel foot in Stage 1, or directly beneath the ceramic foot in Stages 2 & 3!
+    const wheelFootY = VESSEL_BASE_Y - 1.66 * (0.075 + 0.05 + 0.28);
+    this.studioEnvGroup.position.y = mode === 'create' ? wheelFootY : VESSEL_BASE_Y;
+    (this.vesselContactShadow.material as THREE.MeshBasicMaterial).opacity = 1;
+    (this.floorShadowMesh.material as THREE.ShadowMaterial).opacity = 0.24;
     this.arrangementGroup.visible = mode !== 'create';
     this.palmShadowMesh.visible = false;
     this.photoPalmLocked = false;
@@ -1096,23 +1296,6 @@ export class PotteryStudioScene implements InteractiveScene {
     this.camCurrentLook.lerp(this.camTargetLook, camLerp);
     this.camera.lookAt(this.camCurrentLook);
 
-    // Gentle floating skylight dust motes in studio atmosphere
-    if (this.dustPoints && this.dustBasePositions && this.studioEnvGroup.visible) {
-      const posAttr = this.dustPoints.geometry.attributes.position as THREE.BufferAttribute;
-      for (let i = 0; i < posAttr.count; i++) {
-        const bx = this.dustBasePositions[i * 3];
-        const by = this.dustBasePositions[i * 3 + 1];
-        const bz = this.dustBasePositions[i * 3 + 2];
-        posAttr.setXYZ(
-          i,
-          bx + Math.sin(elapsed * 0.28 + i * 1.7) * 0.16,
-          by + Math.cos(elapsed * 0.22 + i * 1.3) * 0.14,
-          bz,
-        );
-      }
-      posAttr.needsUpdate = true;
-    }
-
     // Update smooth release-to-mouth glide (200ms cubic ease-out) + single damped settle sway (~650ms)
     for (const stem of this.placedStems) {
       const grp = this.stemMeshes.get(stem.uid);
@@ -1166,7 +1349,7 @@ export class PotteryStudioScene implements InteractiveScene {
 
   private updateCreateMode(safeDt: number, frame: HandFrame): void {
     this.wheelGroup.rotation.y += safeDt * 1.1;
-    this.wheelBaseGroup.rotation.y += safeDt * 1.1;
+    this.wheelHeadGroup.rotation.y += safeDt * 1.1;
 
     this.handSnaps.clear();
     for (const m of this.contactBeadMeshes) m.visible = false;
@@ -1592,6 +1775,11 @@ export class PotteryStudioScene implements InteractiveScene {
 
     this.wheelGroup.rotation.y = this.inspectYaw;
     this.wheelGroup.rotation.x = this.inspectPitch;
+
+    // Smoothly soften floor contact shadow if user tilts vase steeply to inspect the bottom foot
+    const uprightFactor = Math.max(0, 1 - Math.abs(this.inspectPitch) * 1.6);
+    (this.vesselContactShadow.material as THREE.MeshBasicMaterial).opacity = uprightFactor;
+    (this.floorShadowMesh.material as THREE.ShadowMaterial).opacity = 0.24 * (0.35 + 0.65 * uprightFactor);
   }
 
   /** Maps MediaPipe normalized video coords into viewport coords matching object-fit: cover on #ar-video */

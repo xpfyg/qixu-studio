@@ -51,43 +51,28 @@ export function capturePolaroidDataUrl(
   if (video && video.readyState >= 2 && video.videoWidth > 0) {
     drawBeautifiedVideoFrame(ctx, video, pad, photoW, photoH, beautyPreset);
   } else {
-    // Song-dynasty Moon-Window courtyard fallback matching the live immersive atelier backdrop
-    const bgGrad = ctx.createRadialGradient(
-      pad + photoW * 0.5,
-      pad + photoH * 0.42,
-      photoW * 0.04,
-      pad + photoW * 0.5,
-      pad + photoH * 0.44,
-      photoW * 0.76,
-    );
-    bgGrad.addColorStop(0, '#22352E');
-    bgGrad.addColorStop(0.56, '#15221E');
-    bgGrad.addColorStop(1, '#0D1513');
+    // Museum exhibition wall fallback matching the live gallery backdrop (no cartoon circles)
+    const bgGrad = ctx.createLinearGradient(0, pad, 0, pad + photoH);
+    bgGrad.addColorStop(0, '#17241F');
+    bgGrad.addColorStop(0.48, '#24342D');
+    bgGrad.addColorStop(1, '#1B2621');
     ctx.fillStyle = bgGrad;
     ctx.fillRect(pad, pad, photoW, photoH);
 
-    // Subtle Moon-Gate Window circle behind the ceramic work
-    const moonR = photoW * 0.36;
-    const moonX = pad + photoW * 0.5;
-    const moonY = pad + photoH * 0.42;
-    const moonGrad = ctx.createRadialGradient(moonX, moonY - moonR * 0.12, moonR * 0.06, moonX, moonY, moonR);
-    moonGrad.addColorStop(0, 'rgba(215, 199, 165, 0.36)');
-    moonGrad.addColorStop(0.45, 'rgba(111, 132, 118, 0.28)');
-    moonGrad.addColorStop(1, 'rgba(25, 40, 35, 0.68)');
-    ctx.beginPath();
-    ctx.arc(moonX, moonY, moonR, 0, Math.PI * 2);
-    ctx.fillStyle = moonGrad;
-    ctx.fill();
-    ctx.strokeStyle = 'rgba(222, 185, 138, 0.32)';
-    ctx.lineWidth = 2;
-    ctx.stroke();
-
-    // Subtle warm walnut horizon at bottom 22%
-    const deskGrad = ctx.createLinearGradient(0, pad + photoH * 0.76, 0, pad + photoH);
-    deskGrad.addColorStop(0, 'rgba(38, 28, 21, 0)');
-    deskGrad.addColorStop(1, 'rgba(24, 18, 14, 0.92)');
-    ctx.fillStyle = deskGrad;
-    ctx.fillRect(pad, pad + photoH * 0.76, photoW, photoH * 0.24);
+    // Soft window glow behind the ceramic work
+    const halo = ctx.createRadialGradient(
+      pad + photoW * 0.5,
+      pad + photoH * 0.40,
+      photoW * 0.04,
+      pad + photoW * 0.5,
+      pad + photoH * 0.40,
+      photoW * 0.48,
+    );
+    halo.addColorStop(0, 'rgba(183, 190, 161, 0.18)');
+    halo.addColorStop(0.45, 'rgba(119, 139, 117, 0.10)');
+    halo.addColorStop(1, 'rgba(23, 36, 31, 0)');
+    ctx.fillStyle = halo;
+    ctx.fillRect(pad, pad, photoW, photoH);
   }
 
   if (threeCanvas.width > 0 && threeCanvas.height > 0) {
